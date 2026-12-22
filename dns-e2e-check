@@ -128,6 +128,11 @@ def dns_query(name, server, timeout=5.0, qtype=1):
     try:
         sock.sendto(packet, (server, 53))
         while True:
+            # The timeout covers the whole wait, not each stray datagram.
+            left = started + timeout - time.monotonic()
+            if left <= 0:
+                raise socket.timeout()
+            sock.settimeout(left)
             data, _ = sock.recvfrom(4096)
             if len(data) >= 12 and struct.unpack(">H", data[:2])[0] == txid:
                 break

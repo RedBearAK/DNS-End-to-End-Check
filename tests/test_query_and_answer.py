@@ -130,6 +130,22 @@ class DatagramsThatAreNoAnswer(AnswerCase):
         self.assertEqual(self.ask(strays_first)["status"], "NXDOMAIN")
 
 
+class WaitingEnds(AnswerCase):
+
+    def test_strays_do_not_extend_the_wait(self):
+        """Each stray used to start the whole timeout again."""
+        def strays(packet):
+            end = time.monotonic() + 3
+            size = 1
+            while time.monotonic() < end:
+                time.sleep(0.1)
+                size += 5
+                yield b"\x00" * size
+        started = time.monotonic()
+        self.ask_ignored(strays)
+        self.assertLess(time.monotonic() - started, 2)
+
+
 # --- next group ---
 
 if __name__ == "__main__":
