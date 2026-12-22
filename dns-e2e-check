@@ -1,0 +1,508 @@
+#!/usr/bin/env python3
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This program is free software: you can redistribute it and/or modify it
+# under the terms of the GNU General Public License as published by the Free
+# Software Foundation, either version 3 of the License, or (at your option)
+# any later version. It is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General
+# Public License for more details: <https://www.gnu.org/licenses/>.
+
+"""
+dns-e2e-check — end-to-end DNS verification using never-before-queried domains.
+
+Verifies that a LAN resolver genuinely resolves names through the full chain
+(resolver -> upstream -> authoritative) rather than answering from cache.
+
+Design notes
+------------
+* Corpus: the second 25% of the Tranco top-1M list (ranks 250,001-500,000).
+  Skipping the top 25% avoids domains likely already cached by other devices
+  on the LAN; staying out of the bottom half avoids dead/expired names.
+
+* Cache window: a resolver cannot hold a record longer than its cache-max-ttl
+  (86400s / 24h is a typical default). So a domain untouched for ~24h is
+  cold. With 250k domains at 5/run, reuse is effectively never.
+
+* Controls, run every time:
+    <random>.invalid  - RFC 6761 reserved, never delegated. A resolver should
+                        answer NXDOMAIN locally WITHOUT querying upstream, so
+                        this proves the resolver is alive and responding.
+    <random>.com      - a random 32-char label under .com. Traverses the whole
+                        chain and legitimately returns NXDOMAIN. .com uses
+                        NSEC3 opt-out, which limits aggressive-NSEC synthesis,
+                        so these keep generating real upstream queries.
+
+* Queries are raw DNS over UDP via sockets — no dnspython, no dig, no
+  bind-utils dependency. Reports the exact rcode and the AD (DNSSEC
+  Authenticated Data) flag.
+
+* No control resolver is used. Where a router redirects port 53, querying an
+  external resolver directly is transparently answered by the local one
+  anyway, so it would prove nothing. The rcode alone
+  distinguishes the cases:
+      NOERROR + answers -> working
+      NXDOMAIN          -> chain worked; that domain is dead. Retire it.
+      SERVFAIL/timeout  -> resolver problem.
+
+Usage
+-----
+    dns-e2e-check init                 # download Tranco, build corpus
+    dns-e2e-check run                  # default action: one test run
+    dns-e2e-check stats                # corpus state
+    dns-e2e-check reset                # mark every domain unused again
+    dns-e2e-check --version
+
+Common options:
+    --resolver ADDR         resolver under test. Default: the first nameserver
+                            in /etc/resolv.conf — i.e. whatever DHCP actually
+                            handed this machine, which is what any other device
+                            on the LAN would use.
+    --count 5               test domains per run (default 5)
+    --db PATH               database file (default ~/.dns-e2e-check.sqlite3)
+"""
+
+import argparse
+import os
+import random
+import socket
+import sqlite3
+import string
+import struct
+import sys
+import time
+import zipfile
+from datetime import datetime, timezone
+from io import BytesIO
+from urllib.request import urlopen
+
+VERSION = "20261221"
+
+TRANCO_URL = "https://tranco-list.eu/top-1m.csv.zip"
+DEFAULT_DB = os.path.expanduser("~/.dns-e2e-check.sqlite3")
+RESOLV_CONF = "/etc/resolv.conf"
+
+# Corpus slice: second quarter of the top-1M list.
+SLICE_START = 250_001
+SLICE_END = 500_000
+
+RCODES = {
+    0: "NOERROR",
+    1: "FORMERR",
+    2: "SERVFAIL",
+    3: "NXDOMAIN",
+    4: "NOTIMP",
+    5: "REFUSED",
+}
+
+
+# ---------------------------------------------------------------- DNS queries
+
+def encode_qname(name):
+    """Encode a domain name as DNS wire-format labels."""
+    out = b""
+    for label in name.rstrip(".").split("."):
+        data = label.encode("idna") if any(ord(c) > 127 for c in label) else label.encode()
+        if len(data) > 63:
+            raise ValueError("label too long: %s" % label)
+        out += bytes([len(data)]) + data
+    return out + b"\x00"
+
+
+def dns_query(name, server, timeout=5.0, qtype=1):
+    """Send a single A query over UDP. Returns a result dict.
+
+    Sets RD (recursion desired) and AD (request DNSSEC validation status).
+    """
+    txid = random.randint(0, 0xFFFF)
+    flags = 0x0120  # RD + AD
+    header = struct.pack(">HHHHHH", txid, flags, 1, 0, 0, 0)
+    question = encode_qname(name) + struct.pack(">HH", qtype, 1)
+    packet = header + question
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(timeout)
+    started = time.monotonic()
+    try:
+        sock.sendto(packet, (server, 53))
+        while True:
+            data, _ = sock.recvfrom(4096)
+            if len(data) >= 12 and struct.unpack(">H", data[:2])[0] == txid:
+                break
+        elapsed = (time.monotonic() - started) * 1000.0
+    except socket.timeout:
+        return {"status": "TIMEOUT", "rcode": None, "answers": 0,
+                "ad": False, "ms": (time.monotonic() - started) * 1000.0}
+    except OSError as exc:
+        return {"status": "ERROR:%s" % exc, "rcode": None, "answers": 0,
+                "ad": False, "ms": (time.monotonic() - started) * 1000.0}
+    finally:
+        sock.close()
+
+    _, rflags, _, ancount, _, _ = struct.unpack(">HHHHHH", data[:12])
+    rcode = rflags & 0x000F
+    return {
+        "status": RCODES.get(rcode, "RCODE%d" % rcode),
+        "rcode": rcode,
+        "answers": ancount,
+        "ad": bool(rflags & 0x0020),
+        "ms": elapsed,
+    }
+
+
+def system_resolvers(path=RESOLV_CONF):
+    """Return the nameservers this machine was actually handed (DHCP or static).
+
+    Using the system resolver — rather than a hardcoded address — is the point:
+    the test should exercise the same path any other device on the LAN uses,
+    including whether DHCP handed out the right resolver in the first place.
+    """
+    servers = []
+    try:
+        with open(path) as fh:
+            for line in fh:
+                line = line.strip()
+                if line.startswith("nameserver"):
+                    parts = line.split()
+                    if len(parts) > 1:
+                        servers.append(parts[1])
+    except OSError:
+        pass
+    return servers
+
+
+def resolver_note(addr):
+    """Flag resolvers that aren't the LAN resolver we think we're testing."""
+    if addr.startswith("127.") or addr == "::1":
+        return ("local stub — this tests the stub resolver, not the LAN resolver. "
+                "Use --resolver to target that one directly.")
+    return None
+
+
+def query_with_retry(name, server, timeout, retries=1):
+    """Query, and on timeout retry.
+
+    A timeout means the *client* gave up, not that resolution failed. The
+    resolver usually completes the recursion anyway and caches the answer, so
+    a retry typically returns almost instantly. That timing is the diagnostic:
+
+        retry fast (< ~150 ms)  -> the first attempt DID complete server-side;
+                                   the query was merely slower than our patience
+        retry also times out    -> genuinely unreachable / broken
+
+    Returns the final result dict with 'attempts' and 'first_timeout' added.
+    """
+    first_timeout = False
+    for attempt in range(retries + 1):
+        r = dns_query(name, server, timeout)
+        r["attempts"] = attempt + 1
+        r["first_timeout"] = first_timeout
+        if r["status"] != "TIMEOUT":
+            return r
+        first_timeout = True
+    r["first_timeout"] = True
+    return r
+
+
+def random_label(n=32):
+    return "".join(random.choice(string.ascii_lowercase + string.digits) for _ in range(n))
+
+
+# ---------------------------------------------------------------- database
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS domains (
+    id       INTEGER PRIMARY KEY,
+    name     TEXT NOT NULL UNIQUE,
+    rank     INTEGER,
+    used_at  TEXT,
+    retired  INTEGER NOT NULL DEFAULT 0,
+    last_rcode TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_unused ON domains(used_at, retired);
+
+CREATE TABLE IF NOT EXISTS runs (
+    id         INTEGER PRIMARY KEY,
+    started_at TEXT NOT NULL,
+    resolver   TEXT NOT NULL,
+    passed     INTEGER NOT NULL,
+    failed     INTEGER NOT NULL,
+    retired    INTEGER NOT NULL,
+    notes      TEXT
+);
+
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
+"""
+
+
+def open_db(path):
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA)
+    return conn
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# ---------------------------------------------------------------- commands
+
+def cmd_init(args):
+    conn = open_db(args.db)
+    existing = conn.execute("SELECT COUNT(*) AS n FROM domains").fetchone()["n"]
+    if existing and not args.force:
+        print("Corpus already holds %d domains. Use --force to rebuild." % existing)
+        return 1
+
+    print("Downloading Tranco list from %s ..." % TRANCO_URL, file=sys.stderr)
+    with urlopen(TRANCO_URL, timeout=120) as resp:
+        blob = resp.read()
+    print("  %.1f MB downloaded" % (len(blob) / 1e6), file=sys.stderr)
+
+    with zipfile.ZipFile(BytesIO(blob)) as zf:
+        member = zf.namelist()[0]
+        with zf.open(member) as fh:
+            rows = []
+            for line in fh:
+                try:
+                    rank_s, name = line.decode().strip().split(",", 1)
+                    rank = int(rank_s)
+                except ValueError:
+                    continue
+                if SLICE_START <= rank <= SLICE_END:
+                    rows.append((name, rank))
+                elif rank > SLICE_END:
+                    break
+
+    random.shuffle(rows)
+    if args.force:
+        conn.execute("DELETE FROM domains")
+    conn.executemany(
+        "INSERT OR IGNORE INTO domains (name, rank) VALUES (?, ?)", rows)
+    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('built_at', ?)",
+                 (now_iso(),))
+    conn.commit()
+    print("Corpus built: %d domains (Tranco ranks %d-%d)."
+          % (len(rows), SLICE_START, SLICE_END))
+    return 0
+
+
+def pick_domains(conn, count):
+    return conn.execute(
+        "SELECT id, name, rank FROM domains "
+        "WHERE used_at IS NULL AND retired = 0 "
+        "ORDER BY RANDOM() LIMIT ?", (count,)).fetchall()
+
+
+def cmd_run(args):
+    conn = open_db(args.db)
+    total = conn.execute("SELECT COUNT(*) AS n FROM domains").fetchone()["n"]
+    if not total:
+        print("Corpus is empty. Run '%s init' first." % sys.argv[0], file=sys.stderr)
+        return 1
+
+    rows = pick_domains(conn, args.count)
+    if len(rows) < args.count:
+        print("Corpus exhausted — recycling (all domains marked unused).",
+              file=sys.stderr)
+        conn.execute("UPDATE domains SET used_at = NULL WHERE retired = 0")
+        conn.commit()
+        rows = pick_domains(conn, args.count)
+
+    resolver, source = args.resolver, "--resolver"
+    if resolver is None:
+        found = system_resolvers()
+        if not found:
+            print("No nameserver found in %s. Use --resolver." % RESOLV_CONF,
+                  file=sys.stderr)
+            return 1
+        resolver, source = found[0], RESOLV_CONF
+        if len(found) > 1:
+            print("Note: %s lists %d nameservers (%s); testing the first."
+                  % (RESOLV_CONF, len(found), ", ".join(found)))
+
+    print("Resolver under test: %s   (from %s)" % (resolver, source))
+    warn = resolver_note(resolver)
+    if warn:
+        print("WARNING: %s" % warn)
+    print("=" * 68)
+
+    passed = failed = retired = 0
+    notes = []
+
+    # --- control 1: resolver liveness (should not leave the box)
+    name = "%s.invalid" % random_label(16)
+    r = dns_query(name, resolver, args.timeout)
+    ok = r["rcode"] == 3
+    print("[control] resolver alive   %-9s %7.1f ms  %s"
+          % (r["status"], r["ms"], "OK" if ok else "UNEXPECTED"))
+    if not ok:
+        notes.append("liveness control returned %s" % r["status"])
+        failed += 1
+    else:
+        passed += 1
+
+    # --- control 2: full chain (must reach .com authoritative servers)
+    name = "%s.com" % random_label(32)
+    r = dns_query(name, resolver, args.timeout)
+    ok = r["rcode"] == 3
+    print("[control] full chain       %-9s %7.1f ms  %s%s"
+          % (r["status"], r["ms"], "OK" if ok else "UNEXPECTED",
+             "  [AD]" if r["ad"] else ""))
+    if not ok:
+        notes.append("chain control returned %s" % r["status"])
+        failed += 1
+    else:
+        passed += 1
+
+    print("-" * 68)
+
+    # --- corpus domains
+    slow = 0
+    for row in rows:
+        r = query_with_retry(row["name"], resolver, args.timeout, args.retries)
+        flag = "  [AD]" if r["ad"] else ""
+        mark_used = True
+
+        if r["status"] == "TIMEOUT":
+            # Timed out on every attempt — genuinely unreachable.
+            verdict, failed = "NO ANSWER", failed + 1
+            notes.append("%s -> no answer after %d attempts (%.0fs each)"
+                         % (row["name"], r["attempts"], args.timeout))
+            mark_used = False
+        elif r["first_timeout"]:
+            # Recovered on retry. If the retry was fast the resolver had already
+            # cached it, so the chain worked — we were just impatient.
+            cached = r["ms"] < 150
+            verdict = ("SLOW (resolved, cached on retry)" if cached
+                       else "SLOW (resolved on retry)")
+            slow += 1
+            passed += 1
+        elif r["rcode"] == 0 and r["answers"] > 0:
+            verdict, passed = "OK", passed + 1
+        elif r["rcode"] == 3:
+            # Chain worked; the domain itself is gone. Retire, not a failure.
+            verdict, retired = "dead — retired", retired + 1
+            conn.execute("UPDATE domains SET retired = 1 WHERE id = ?", (row["id"],))
+        elif r["rcode"] == 0:
+            verdict, passed = "NODATA (no A record)", passed + 1
+        else:
+            verdict, failed = "RESOLVER PROBLEM", failed + 1
+            notes.append("%s -> %s" % (row["name"], r["status"]))
+            mark_used = False
+
+        if mark_used:
+            conn.execute("UPDATE domains SET used_at = ?, last_rcode = ? WHERE id = ?",
+                         (now_iso(), r["status"], row["id"]))
+        else:
+            conn.execute("UPDATE domains SET last_rcode = ? WHERE id = ?",
+                         (r["status"], row["id"]))
+
+        tries = "" if r["attempts"] == 1 else "  (x%d)" % r["attempts"]
+        print("  %-38s %-9s %7.1f ms  %s%s%s"
+              % (row["name"][:38], r["status"], r["ms"], verdict, flag, tries))
+
+    conn.execute(
+        "INSERT INTO runs (started_at, resolver, passed, failed, retired, notes) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (now_iso(), resolver, passed, failed, retired,
+         "; ".join(notes) if notes else None))
+    conn.commit()
+
+    print("=" * 68)
+    print("passed %d   failed %d   retired %d%s"
+          % (passed, failed, retired, ("   slow %d" % slow) if slow else ""))
+    if slow and not failed:
+        print("\nSlow answers are not failures: the resolution completed, it just\n"
+              "took longer than --timeout %.0fs. Expected on high-latency links\n"
+              "(DoT handshake + DNSSEC + distant authoritative servers)."
+              % args.timeout)
+    if failed:
+        print("\nFAILURES:")
+        for n in notes:
+            print("  - %s" % n)
+        print("\nBefore assuming the resolver is broken, check whether every\n"
+              "successful query in this run was also slow. If so, raise --timeout\n"
+              "rather than chasing a fault — these domains may simply have distant\n"
+              "or unresponsive authoritative servers.")
+    return 1 if failed else 0
+
+
+def cmd_stats(args):
+    conn = open_db(args.db)
+    q = lambda sql: conn.execute(sql).fetchone()[0]
+    total = q("SELECT COUNT(*) FROM domains")
+    if not total:
+        print("Corpus is empty. Run 'init' first.")
+        return 1
+    used = q("SELECT COUNT(*) FROM domains WHERE used_at IS NOT NULL AND retired = 0")
+    dead = q("SELECT COUNT(*) FROM domains WHERE retired = 1")
+    avail = q("SELECT COUNT(*) FROM domains WHERE used_at IS NULL AND retired = 0")
+    built = conn.execute("SELECT value FROM meta WHERE key='built_at'").fetchone()
+    runs = q("SELECT COUNT(*) FROM runs")
+
+    print("corpus file   : %s" % args.db)
+    print("built         : %s" % (built[0] if built else "unknown"))
+    print("total domains : %d" % total)
+    print("  available   : %d" % avail)
+    print("  used        : %d" % used)
+    print("  retired     : %d  (%.2f%% dead)" % (dead, 100.0 * dead / total))
+    print("test runs     : %d" % runs)
+    if avail:
+        print("\nAt %d domains/run that is %d more runs before recycling."
+              % (args.count, avail // max(args.count, 1)))
+    last = conn.execute(
+        "SELECT started_at, passed, failed, retired FROM runs "
+        "ORDER BY id DESC LIMIT 5").fetchall()
+    if last:
+        print("\nrecent runs:")
+        for r in last:
+            print("  %s  passed %d  failed %d  retired %d"
+                  % (r["started_at"], r["passed"], r["failed"], r["retired"]))
+    return 0
+
+
+def cmd_reset(args):
+    conn = open_db(args.db)
+    n = conn.execute("UPDATE domains SET used_at = NULL WHERE retired = 0").rowcount
+    conn.commit()
+    print("Marked %d domains unused (retired entries left alone)." % n)
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="End-to-end DNS verification using never-before-queried domains.")
+    ap.add_argument("--version", action="version", version="dns-e2e-check " + VERSION)
+    ap.add_argument("command", nargs="?", default="run",
+                    choices=["init", "run", "stats", "reset"])
+    ap.add_argument("--db", default=DEFAULT_DB, help="database file")
+    ap.add_argument("--resolver", default=None,
+                    help="resolver to test (default: first nameserver in %s, "
+                         "i.e. whatever DHCP handed this machine)" % RESOLV_CONF)
+    ap.add_argument("--count", type=int, default=5, help="test domains per run")
+    ap.add_argument("--timeout", type=float, default=10.0,
+                    help="per-attempt query timeout in seconds (default 10; raise on slow links)")
+    ap.add_argument("--retries", type=int, default=1,
+                    help="retries after a timeout (default 1)")
+    ap.add_argument("--force", action="store_true", help="rebuild corpus on init")
+    args = ap.parse_args()
+
+    return {
+        "init": cmd_init,
+        "run": cmd_run,
+        "stats": cmd_stats,
+        "reset": cmd_reset,
+    }[args.command](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+
+# End of File #
