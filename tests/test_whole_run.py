@@ -443,9 +443,9 @@ class RangesInMessages(RunCase):
         whole = "is not a whole number from 0 to 250000"
         for option, value, allowed in (
                 ("--count", "-1", whole), ("--count", "250001", whole),
-                ("--count", "2.5", whole), ("--retries", "many", whole),
-                ("--timeout", "0", "is not a number of seconds above 0 and up to 3600"),
-                ("--timeout", "soon", "is not a number of seconds above 0 and up to 3600")):
+                ("--count", "2.5", whole), ("--retries", "many", "is not a whole number from 0 to 20"),
+                ("--timeout", "0", "is not a number of seconds from 0.1 to 3600"),
+                ("--timeout", "soon", "is not a number of seconds from 0.1 to 3600")):
             with self.subTest(option=option, value=value):
                 done = self.command("run", option, value)
                 self.assertEqual(done.returncode, 2)
@@ -716,6 +716,38 @@ class QuestionsThatCannotBeSent(RunCase):
         self.assertRegex(below, r"- '[a-z.-]+' -> could not be sent \(\[Errno \d+\] ")
         self.assertNotIn("raise --timeout", below)
         self.assertIn("available   : 5", self.command("stats").stdout)
+
+
+class NumbersInOptions(RunCase):
+
+    def test_refused_values(self):
+        count, retries = "a whole number from 0 to 250000", "a whole number from 0 to 20"
+        timeout = "a number of seconds from 0.1 to 3600"
+        for option, value, allowed in (
+                ("--count", "1_0", count), ("--count", "\u0663", count),
+                ("--count", "+4", count), ("--count", " 4", count), ("--count", "", count),
+                ("--retries", "21", retries), ("--retries", "2_0", retries),
+                ("--retries", "\u00b2", retries),
+                ("--timeout", "0.09", timeout), ("--timeout", "3600.1", timeout),
+                ("--timeout", "1_0", timeout), ("--timeout", "\u0665", timeout),
+                ("--timeout", "1e2", timeout), ("--timeout", "inf", timeout),
+                ("--timeout", ".", timeout), ("--timeout", "5.5.5", timeout)):
+            with self.subTest(option=option, value=value):
+                done = self.command("run", "--resolver", "127.0.0.1",
+                                    "%s=%s" % (option, value))
+                self.assertEqual(done.returncode, 2, done.stdout)
+                self.assertIn("'%s' is not %s" % (value, allowed), done.stderr)
+
+    def test_values_at_the_edges(self):
+        for options in (("--timeout", "0.1", "--count", "0"), ("--timeout", ".5"),
+                        ("--timeout", "7.", "--retries", "20"), ("--count", "007")):
+            with self.subTest(options=options):
+                self.assertEqual(self.run_against(healthy, *options).returncode, 0)
+
+    def test_stats_for_a_count_of_zero(self):
+        self.assertNotIn("before recycling", self.command("stats", "--count", "0").stdout)
+        self.assertIn("At 3 domains/run that is 1 more runs before recycling.",
+                      self.command("stats", "--count", "3").stdout)
 
 
 if __name__ == "__main__":

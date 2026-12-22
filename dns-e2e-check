@@ -907,9 +907,9 @@ def cmd_stats(args):
     print("  used        : %d" % used)
     print("  retired     : %d  (%.2f%% dead)" % (dead, 100.0 * dead / total))
     print("test runs     : %d" % runs)
-    if avail:
+    if avail and args.count:
         print("\nAt %d domains/run that is %d more runs before recycling."
-              % (args.count, avail // max(args.count, 1)))
+              % (args.count, avail // args.count))
     last = conn.execute(
         "SELECT started_at, passed, failed, retired FROM runs "
         "ORDER BY id DESC LIMIT 5").fetchall()
@@ -932,27 +932,23 @@ def cmd_reset(args):
     return 0
 
 
-def whole_number(text):
-    """An option's count, from 0 to the size of the corpus slice."""
-    most = SLICE_END - SLICE_START + 1
-    try:
-        if 0 <= int(text) <= most:
+def whole_number(most):
+    """The reader of an option that takes a whole number from 0 to MOST."""
+    def read(text):
+        if re.match(r"[0-9]{1,9}\Z", text) and int(text) <= most:
             return int(text)
-    except ValueError:
-        pass
-    raise argparse.ArgumentTypeError("'%s' is not a whole number from 0 to %d"
-                                     % (text, most))
+        raise argparse.ArgumentTypeError("'%s' is not a whole number from 0 to %d"
+                                         % (text, most))
+    return read
 
 
 def seconds(text):
-    """An option's time: more than 0 and at most an hour."""
-    try:
-        if 0 < float(text) <= 3600:
-            return float(text)
-    except ValueError:
-        pass
+    """An option's time: from a tenth of a second to an hour."""
+    if re.match(r"([0-9]{1,9}(\.[0-9]{0,9})?|\.[0-9]{1,9})\Z", text) \
+            and 0.1 <= float(text) <= 3600:
+        return float(text)
     raise argparse.ArgumentTypeError(
-        "'%s' is not a number of seconds above 0 and up to 3600" % text)
+        "'%s' is not a number of seconds from 0.1 to 3600" % text)
 
 
 def main():
@@ -966,10 +962,10 @@ def main():
     ap.add_argument("--resolver", default=None,
                     help="resolver to test (default: first nameserver in %s, "
                          "i.e. whatever DHCP handed this machine)" % RESOLV_CONF)
-    ap.add_argument("--count", type=whole_number, default=5, help="test domains per run")
+    ap.add_argument("--count", type=whole_number(SLICE_END - SLICE_START + 1), default=5, help="test domains per run")
     ap.add_argument("--timeout", type=seconds, default=10.0,
                     help="per-attempt query timeout in seconds (default 10; raise on slow links)")
-    ap.add_argument("--retries", type=whole_number, default=1,
+    ap.add_argument("--retries", type=whole_number(20), default=1,
                     help="retries after a timeout (default 1)")
     ap.add_argument("--force", action="store_true", help="rebuild corpus on init")
     args = ap.parse_args()
