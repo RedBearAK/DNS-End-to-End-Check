@@ -756,6 +756,94 @@ class NumbersInOptions(RunCase):
                       self.command("stats", "--count", "3").stdout)
 
 
+class NamesUsedWhateverHappens(RunCase):
+
+    def used(self):
+        with closing(sqlite3.connect(self.database)) as connection:
+            return {row[0] for row in connection.execute(
+                "SELECT name FROM domains WHERE used_at IS NOT NULL")}
+
+    def test_reader_of_the_output_goes_away(self):
+        """A real pipe; each line is written at once, as on a terminal."""
+        self.variables["PYTHONUNBUFFERED"] = "1"
+        go_on = threading.Event()
+
+        def answer(packet, number):
+            if number == 5:
+                go_on.wait(timeout=20)
+            return healthy(packet)
+        server = self.resolver(answer)
+        with self.started("run", "--resolver", "127.0.0.1", "--timeout", "30",
+                          port=server.port) as process:
+            seen = b""
+            while seen.count(b" ms ") < 4:
+                self.assertTrue(select.select([process.stdout], [], [], 20)[0], seen)
+                seen += process.stdout.read(4096)
+            process.stdout.close()
+            go_on.set()
+            err = process.stderr.read()
+            self.assertEqual(process.wait(timeout=20), 1)
+        self.assertEqual(err, b"")
+        self.assertEqual(len(server.asked), 5)
+        self.assertEqual(self.used(), set(server.asked[2:]))
+        self.assertIn("test runs     : 0", self.command("stats").stdout)
+
+    def test_reader_gone_when_the_output_is_written_at_the_end(self):
+        reader, writer = os.pipe()
+        os.close(reader)
+        surroundings = self.surroundings()
+        surroundings["stdout"] = writer
+        for command in ("run", "stats"):
+            with self.subTest(command=command):
+                done = subprocess.run(
+                    [sys.executable, self.script_copy(self.resolver(healthy).port),
+                     command, "--resolver", "127.0.0.1"], timeout=30, **surroundings)
+                self.assertEqual((done.returncode, done.stderr), (1, b""))
+        os.close(writer)
+        self.assertEqual(self.used(), set(SITES))
+
+    def test_database_error_at_the_end(self):
+        with closing(sqlite3.connect(self.database)) as connection:
+            connection.execute("CREATE TRIGGER full BEFORE INSERT ON runs BEGIN "
+                               "SELECT RAISE(ABORT, 'no more runs'); END")
+            connection.commit()
+        done = self.run_against(healthy, "--count", "3")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("Cannot use the database '%s': no more runs" % self.database,
+                      done.stderr)
+        self.assertEqual(self.used(), set(self.server.asked[2:]))
+
+    def test_any_other_error(self):
+        server = self.resolver(healthy)
+        program = self.load(server.port)
+        real, asked = program.query_with_retry, []
+
+        def fails_the_third_time(name, *others):
+            asked.append(name)
+            if len(asked) == 3:
+                raise RuntimeError("unforeseen")
+            return real(name, *others)
+        with mock.patch.object(program, "query_with_retry", fails_the_third_time), \
+                mock.patch.object(program.sys, "argv", [
+                    "dns-e2e-check", "run", "--resolver", "127.0.0.1"]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, "unforeseen"):
+                program.main()
+        self.assertEqual(self.used(), set(asked))
+
+    def test_output_that_is_full(self):
+        if not os.path.exists("/dev/full"):
+            self.skipTest("no /dev/full here")
+        surroundings = self.surroundings()
+        with open("/dev/full", "w") as full:
+            surroundings["stdout"] = full
+            done = subprocess.run(
+                [sys.executable, self.script_copy(), "stats"], timeout=30, **surroundings)
+        self.assertEqual(done.returncode, 1)
+        self.assertNotIn(b"Traceback", done.stderr)
+        self.assertIn(b"Stopped by an error of the system: ", done.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
 

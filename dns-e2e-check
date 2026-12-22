@@ -767,11 +767,20 @@ def cmd_run(args):
     asked = []
     try:
         return test_run(args, conn, asked)
-    except KeyboardInterrupt:
-        conn.rollback()
-        conn.executemany("UPDATE domains SET used_at = ? WHERE id = ?",
-                         [(now_iso(), number) for number in asked])
-        conn.commit()
+    except BaseException as exc:
+        # Whatever ended the run, the names asked may now be in a cache.
+        if None in asked:       # the run is in the database already
+            raise
+        try:
+            conn.rollback()
+            conn.executemany("UPDATE domains SET used_at = ? WHERE id = ?",
+                             [(now_iso(), number) for number in asked])
+            conn.commit()
+        except sqlite3.Error as error:
+            print("The names already asked could not be recorded as used: %s" % error,
+                  file=sys.stderr)
+        if not isinstance(exc, KeyboardInterrupt):
+            raise
         print("Stopped by Ctrl+C. Names already asked, and recorded as used: %d. "
               "This run does not count." % len(asked), file=sys.stderr)
         return 130
@@ -791,7 +800,8 @@ def control_note(which, result):
 
 
 def test_run(args, conn, asked):
-    """One test run. The ids of the names asked are added to ASKED as it goes."""
+    """One test run. The ids of the names asked are added to ASKED as it goes,
+    and None once the run is recorded."""
     if args.count and not conn.execute(
             "SELECT 1 FROM domains WHERE retired = 0 LIMIT 1").fetchone():
         print("No names left to ask for: all %d are retired. "
@@ -939,6 +949,7 @@ def test_run(args, conn, asked):
         (now_iso(), resolver, passed, failed, retired,
          "; ".join(notes) if notes else None))
     conn.commit()
+    asked.append(None)
 
     print("=" * 68)
     print("passed %d   failed %d   retired %d%s%s"
@@ -1044,6 +1055,14 @@ def seconds(text):
         "'%s' is not a number of seconds from 0.1 to 3600" % text)
 
 
+def drop_output():
+    """Write what still can be written, and the rest nowhere, for a quiet exit."""
+    try:
+        sys.stdout.flush()
+    except OSError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="Shows how a DNS resolver answers for real domain names it has "
@@ -1076,17 +1095,24 @@ def main():
         sys.stdout.reconfigure(errors="backslashreplace")
 
     try:
-        return {
+        code = {
             "init": cmd_init,
             "run": cmd_run,
             "stats": cmd_stats,
             "reset": cmd_reset,
         }[args.command](args)
+        sys.stdout.flush()
+        return code
     except KeyboardInterrupt:
         print("Stopped by Ctrl+C.", file=sys.stderr)
         return 130
     except sqlite3.Error as exc:
         print("Cannot use the database '%s': %s" % (args.db, exc), file=sys.stderr)
+        return 1
+    except OSError as exc:
+        drop_output()
+        if not isinstance(exc, BrokenPipeError):    # that reader has gone away
+            print("Stopped by an error of the system: %s" % exc, file=sys.stderr)
         return 1
 
 
