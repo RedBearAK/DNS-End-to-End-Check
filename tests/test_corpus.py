@@ -228,6 +228,21 @@ class ListThatCannotBeRead(CorpusCase):
         self.assertEqual(self.query("SELECT COUNT(*) FROM domains"), [(7,)])
 
 
+class NamesThatCannotBeAsked(CorpusCase):
+
+    def test_they_never_enter_the_corpus(self):
+        """Such a name used to end a later run with a traceback."""
+        self.build(["250001,", "250002,%s.example" % ("x" * 64), "250003,a..gap.example",
+                    "250004,.front-dot.example", "250005," + "long-part." * 25 + "example",
+                    "250006,%s.example" % ("y" * 63), "250009,ordinary.example"])
+        self.assertEqual(self.query("SELECT rank FROM domains ORDER BY rank"),
+                         [(250006,), (250009,)])
+        server = self.resolver(lambda packet, number: reply_to(packet, NXDOMAIN))
+        done = self.command("run", "--resolver", "127.0.0.1", port=server.port)
+        self.assertNoTraceback(done)
+        self.assertIn("retired 2", done.stdout)
+
+
 # --- next group ---
 
 if __name__ == "__main__":

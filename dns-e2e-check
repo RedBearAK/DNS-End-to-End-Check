@@ -108,9 +108,13 @@ def encode_qname(name):
     out = b""
     for label in name.rstrip(".").split("."):
         data = label.encode("idna") if any(ord(c) > 127 for c in label) else label.encode()
+        if not data:
+            raise ValueError("empty label in '%s'" % name)
         if len(data) > 63:
-            raise ValueError("label too long: %s" % label)
+            raise ValueError("label too long: '%s'" % label)
         out += bytes([len(data)]) + data
+    if len(out) > 254:
+        raise ValueError("name too long: '%s'" % name)
     return out + b"\x00"
 
 
@@ -333,6 +337,7 @@ def read_list(blob):
                 try:
                     rank_s, name = line.decode().strip().split(",", 1)
                     rank = int(rank_s)
+                    encode_qname(name)      # a name that can be asked for
                 except ValueError:
                     continue
                 if SLICE_START <= rank <= SLICE_END:
