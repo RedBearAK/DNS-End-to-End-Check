@@ -72,6 +72,7 @@ import argparse
 import ipaddress
 import os
 import random
+import re
 import socket
 import sqlite3
 import string
@@ -205,6 +206,15 @@ def find_resolver(text):
     except ValueError:
         address = None
     if address is None:
+        labels = text.split(".")
+        if labels[-1].isdigit() or not all(
+                re.match(r"[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?\Z", label)
+                for label in labels):
+            raise ValueError("it is not an IP address, such as '192.168.1.1' or "
+                             "'2001:db8::1', and not a host name")
+        print("Looking up the resolver's own address, '%s', through this computer's "
+              "normal DNS;\nthis ends when the system finds it or gives up." % text,
+              flush=True)
         try:
             found = socket.getaddrinfo(text, DNS_PORT, type=socket.SOCK_DGRAM)
         except (OSError, UnicodeError) as exc:

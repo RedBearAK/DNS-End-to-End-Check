@@ -4,8 +4,11 @@ resolv.conf is always a file in the test's folder, never the real one.
 Run: python3 -m unittest discover -s tests
 """
 
+import contextlib
+import io
 import socket
 import unittest
+from unittest import mock
 
 from e2e_support import (NXDOMAIN, ScriptCase, address_record, question_name,
                          reply_to, write_list)
@@ -165,6 +168,55 @@ class ZoneOfAnAddress(ScriptCase):
         done = self.command("run")
         self.assertEqual(done.returncode, 1)
         self.assertIn("(from '%s')" % self.resolv_conf, done.stderr)
+
+
+class UnusableResolverValues(ScriptCase):
+
+    def setUp(self):
+        super().setUp()
+        write_list(self.list_file, ["250001,alpha-shop.example"])
+        self.assertEqual(self.command("init").returncode, 0)
+
+    def assertRefusedValue(self, value):
+        done = self.command("run", "--resolver=" + value)
+        self.assertNoTraceback(done)
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.assertIn("Cannot use the resolver '", done.stderr)
+        self.assertNotIn("Looking up", done.stdout)
+        return done.stderr
+
+    def test_values_that_are_neither_address_nor_name(self):
+        for value in ("b\u00fccher.example", "\u0661.\u0661.\u0661.\u0661", "192.0.2.1:53",
+                      "[::1]", "192.0.2..1", "192.0.2", "9.9.9.999", "53", "",
+                      "two words", "x" * 64 + ".example", "-dash.example",
+                      "http://192.0.2.1/", "name%eth0"):
+            with self.subTest(value=value):
+                self.assertIn("Cannot use the resolver '%s' (from '--resolver'): "
+                              "it is not an IP address" % value,
+                              self.assertRefusedValue(value))
+
+    def test_bytes_that_are_no_text(self):
+        self.assertRefusedValue("caf\udce9")
+
+    def test_host_name_is_looked_up_with_a_word_about_the_wait(self):
+        program = self.load()
+        both = [(socket.AF_INET6, 2, 17, "", ("2001:db8::4", 9, 0, 0)),
+                (socket.AF_INET, 2, 17, "", ("192.0.2.4", 9))]
+        with mock.patch.object(program.socket, "getaddrinfo", return_value=both), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            found = program.find_resolver("router.lan.example")
+        self.assertEqual((found.family, found.address),
+                         (socket.AF_INET, ("192.0.2.4", 9)))
+        self.assertIn("Looking up the resolver's own address, 'router.lan.example', "
+                      "through this computer's normal DNS", out.getvalue())
+
+    def test_host_name_that_is_not_found(self):
+        program = self.load()
+        with mock.patch.object(program.socket, "getaddrinfo",
+                               side_effect=socket.gaierror(-2, "Name not known")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "Name not known"):
+                program.find_resolver("router.lan.example")
 
 
 if __name__ == "__main__":
