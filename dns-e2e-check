@@ -96,6 +96,10 @@ DEFAULT_DB = os.path.expanduser("~/.dns-e2e-check.sqlite3")
 RESOLV_CONF = "/etc/resolv.conf"
 DNS_PORT = 53
 
+# A wait for an answer is announced after this many seconds, then repeatedly.
+NOTE_AFTER = 2.0
+NOTE_EVERY = 5.0
+
 # Corpus slice: second quarter of the top-1M list.
 SLICE_START = 250_001
 SLICE_END = 500_000
@@ -235,7 +239,28 @@ def find_resolver(text):
                     (plain, DNS_PORT, 0, zone_number(zone) if percent else 0))
 
 
-def dns_query(name, server, timeout=5.0, qtype=1):
+class WaitNote:
+    """Says what a query waits for, once the wait for one name gets long.
+
+    One WaitNote goes through all tries for a name, so that many short tries
+    are not a long silence either. Whole lines, the same on a terminal and in
+    a pipe, and flushed together with everything printed before them.
+    """
+
+    def __init__(self, name, server, timeout, tries=1):
+        self.name, self.server, self.timeout = name, server, timeout
+        self.current, self.tries = 1, tries
+        self.due = time.monotonic() + NOTE_AFTER
+
+    def say(self, waited):
+        print("  ... waiting for resolver '%s' to answer for '%s': try %d of %d, "
+              "%.0f s so far, gives up after %g s"
+              % (self.server.text, self.name, self.current, self.tries, waited,
+                 self.timeout), flush=True)
+        self.due = time.monotonic() + NOTE_EVERY
+
+
+def dns_query(name, server, timeout=5.0, qtype=1, note=None):
     """Send a single A query over UDP to the Resolver SERVER. Returns a dict.
 
     Sets RD (recursion desired) and AD (request DNSSEC validation status).
@@ -245,20 +270,25 @@ def dns_query(name, server, timeout=5.0, qtype=1):
     header = struct.pack(">HHHHHH", txid, flags, 1, 0, 0, 0)
     question = encode_qname(name) + struct.pack(">HH", qtype, 1)
     packet = header + question
+    note = note or WaitNote(name, server, timeout)
 
     sock = None
     started = time.monotonic()
     try:
         sock = socket.socket(server.family, socket.SOCK_DGRAM)
-        sock.settimeout(timeout)
         sock.sendto(packet, server.address)
         while True:
             # The timeout covers the whole wait, not each stray datagram.
             left = started + timeout - time.monotonic()
             if left <= 0:
                 raise socket.timeout()
-            sock.settimeout(left)
-            data, _ = sock.recvfrom(65535)
+            if time.monotonic() >= note.due:
+                note.say(time.monotonic() - started)
+            sock.settimeout(max(0.001, min(left, note.due - time.monotonic())))
+            try:
+                data, _ = sock.recvfrom(65535)
+            except socket.timeout:
+                continue
             if is_reply_to(data, packet):
                 break
         elapsed = (time.monotonic() - started) * 1000.0
@@ -334,8 +364,10 @@ def query_with_retry(name, server, timeout, retries=1):
     Returns the final result dict with 'attempts' and 'first_timeout' added.
     """
     first_timeout = False
+    note = WaitNote(name, server, timeout, retries + 1)
     for attempt in range(retries + 1):
-        r = dns_query(name, server, timeout)
+        note.current = attempt + 1
+        r = dns_query(name, server, timeout, note=note)
         r["attempts"] = attempt + 1
         r["first_timeout"] = first_timeout
         if r["status"] != "TIMEOUT":

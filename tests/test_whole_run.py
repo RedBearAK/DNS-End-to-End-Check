@@ -4,7 +4,10 @@ Asserted are the exit status and the lines a person reads.
 Run: python3 -m unittest discover -s tests
 """
 
+import contextlib
+import io
 import re
+import select
 import sqlite3
 import unittest
 from contextlib import closing
@@ -300,6 +303,48 @@ class TruncatedAnswers(RunCase):
         self.assertEqual(self.line(done, "passed"),
                          "passed 2 failed 1 retired 0 truncated 1")
         self.assertIn("Not retired: 4 names", done.stdout)
+
+
+class Waiting(RunCase):
+
+    def silent_for_sites(self, packet, number):
+        return None if question_name(packet) in SITES else healthy(packet)
+
+    def test_long_wait_names_what_it_waits_for(self):
+        done = self.run_against(self.silent_for_sites, "--timeout", "2.6",
+                                "--count", "1")
+        name = self.server.asked[2]
+        waiting = [line for line in done.stdout.splitlines() if "waiting" in line]
+        self.assertEqual(waiting, [
+            "  ... waiting for resolver '127.0.0.1' to answer for '%s': try 1 of 2, "
+            "2 s so far, gives up after 2.6 s" % name])
+        self.assertNotIn("\r", done.stdout)
+
+    def test_lines_repeat_across_tries(self):
+        program = self.load(self.resolver(lambda packet, number: None).port)
+        program.NOTE_AFTER, program.NOTE_EVERY = 0.3, 0.45
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            result = program.query_with_retry(
+                "quiet-place.example", program.find_resolver("127.0.0.1"), 0.5, 2)
+        self.assertEqual((result["status"], result["attempts"]), ("TIMEOUT", 3))
+        lines = out.getvalue().splitlines()
+        self.assertEqual([re.search(r"try \d of \d", line).group() for line in lines],
+                         ["try 1 of 3", "try 2 of 3", "try 3 of 3"])
+
+    def test_healthy_run_has_no_such_line(self):
+        self.assertNotIn("waiting", self.run_against(healthy).stdout)
+
+    def test_line_arrives_while_the_wait_goes_on(self):
+        """Through a pipe too, with everything printed before it."""
+        server = self.resolver(self.silent_for_sites)
+        with self.started("run", "--resolver", "127.0.0.1", "--timeout", "40",
+                          port=server.port) as process:
+            seen = []
+            while not seen or "waiting" not in seen[-1]:
+                self.assertTrue(select.select([process.stdout], [], [], 20)[0], seen)
+                seen.append(process.stdout.readline().decode())
+            self.assertIsNone(process.poll())
+        self.assertIn("full chain", "".join(seen))
 
 
 if __name__ == "__main__":

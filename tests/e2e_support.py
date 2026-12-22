@@ -7,9 +7,11 @@ folder, so the copy is loaded or started with HOME set to that folder too.
 Nothing here uses the network beyond 127.0.0.1.
 """
 
+import contextlib
 import importlib.util
 import os
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -176,15 +178,33 @@ class ScriptCase(unittest.TestCase):
         self.assertEqual(module.DEFAULT_DB, self.database)
         return module
 
+    def surroundings(self):
+        return dict(cwd=self.folder, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    env={"HOME": self.folder, "PATH": os.defpath,
+                         "LC_ALL": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"})
+
     def command(self, *arguments, port=9):
         """Run the copy as a user would; returns the finished process."""
         return subprocess.run(
             [sys.executable, self.script_copy(port)] + list(arguments),
-            cwd=self.folder, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            universal_newlines=True, encoding="utf-8", timeout=COMMAND_LIMIT,
-            env={"HOME": self.folder, "PATH": os.defpath,
-                 "LC_ALL": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"})
+            encoding="utf-8", timeout=COMMAND_LIMIT, **self.surroundings())
+
+    @contextlib.contextmanager
+    def started(self, *arguments, port=9):
+        """The copy as a process that is still running; killed at the end."""
+        process = subprocess.Popen(
+            [sys.executable, self.script_copy(port)] + list(arguments), bufsize=0,
+            # Ctrl+C must work even where the tests run with it switched off.
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+            **self.surroundings())
+        try:
+            yield process
+        finally:
+            process.kill()
+            process.wait(timeout=10)
+            process.stdout.close()
+            process.stderr.close()
 
     def assertNoTraceback(self, done):
         self.assertNotIn("Traceback", done.stderr)
