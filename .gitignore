@@ -9,3 +9,4 @@ dist/
 .coverage
 htmlcov/
 .claude/
+dns-e2e-check.sha256
