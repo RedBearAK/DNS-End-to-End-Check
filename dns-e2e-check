@@ -97,6 +97,7 @@ import sys
 import time
 import zipfile
 from collections import namedtuple
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from io import BufferedReader, BytesIO
@@ -758,21 +759,71 @@ def wants_download(path):
     return answer.strip().lower() in ("y", "yes")
 
 
+STOP_SIGNALS = [getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP")
+                if hasattr(signal, name)]
+
+
+class Stopped(SystemExit):
+    """A signal has ended the run. The exit status is 128 and its number."""
+
+    def __init__(self, number):
+        super().__init__(128 + number)
+        self.sender = ("Ctrl+C" if number == signal.SIGINT
+                       else signal.Signals(number).name)
+
+
 def catch_signals():
-    """Let SIGTERM and SIGHUP end the run by an exception, as Ctrl+C does.
+    """Let the signals that stop a run end it by the exception Stopped.
 
     One that was switched off when the program started, as nohup does, stays off.
     """
-    caught = [getattr(signal, name) for name in ("SIGTERM", "SIGHUP")
-              if hasattr(signal, name)]
-    caught = [one for one in caught if signal.getsignal(one) == signal.SIG_DFL]
+    caught = [one for one in STOP_SIGNALS if signal.getsignal(one)
+              in (signal.SIG_DFL, signal.default_int_handler)]
 
     def stop(number, frame):
-        for one in caught:          # a second one must not cut the recording short
-            signal.signal(one, signal.SIG_IGN)
-        raise SystemExit(128 + number)
+        for one in caught:          # a second one must not disturb the way out
+            signal.signal(one, lambda *later: None)
+        raise Stopped(number)
     for one in caught:
         signal.signal(one, stop)
+
+
+@contextmanager
+def signals_held():
+    """Let the signals that stop a run wait until what is done here is complete."""
+    if not hasattr(signal, "pthread_sigmask"):
+        yield
+        return
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
+def check_writable(conn):
+    """Raise the error that writing to the database would meet. Changes nothing."""
+    try:
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) "
+                     "VALUES ('write check', NULL)")
+    finally:
+        conn.rollback()
+
+
+def record(conn, name, status, used, gone):
+    """Write down the result for NAME, and that the names in GONE are retired.
+
+    It is one change: whatever stops it, the database has all of it or nothing.
+    """
+    with conn:
+        changed = conn.execute(
+            "UPDATE domains SET used_at = COALESCE(?, used_at), last_rcode = ? "
+            "WHERE name = ?", (now_iso() if used else None, status, name)).rowcount
+        for one in gone:
+            changed += conn.execute("UPDATE domains SET retired = 1 WHERE name = ?",
+                                    (one,)).rowcount
+        if changed != 1 + len(gone):    # as after 'init --force' somewhere else
+            raise sqlite3.DatabaseError("a name asked in this run is no longer in it")
 
 
 def cmd_run(args):
@@ -786,37 +837,14 @@ def cmd_run(args):
             return code
         conn = open_existing(args.db)
 
-    asked = []
+    check_writable(conn)
+    catch_signals()
     try:
-        catch_signals()
-        return test_run(args, conn, asked)
-    except BaseException as exc:
-        stopped, code = None, 130
-        if isinstance(exc, KeyboardInterrupt):
-            stopped = "Ctrl+C"
-        elif isinstance(exc, SystemExit):
-            stopped, code = signal.Signals(exc.code - 128).name, exc.code
-        # Whatever ended the run, the names asked may now be in a cache.
-        if (None in asked and not conn.in_transaction
-                and not isinstance(exc, sqlite3.Error)):
-            # The commit went through: the run is in the database.
-            if code != 130:
-                print("Stopped by %s." % stopped, file=sys.stderr)
-            raise
-        asked = [number for number in asked if number is not None]
-        try:
-            conn.rollback()
-            conn.executemany("UPDATE domains SET used_at = ? WHERE id = ?",
-                             [(now_iso(), number) for number in asked])
-            conn.commit()
-        except sqlite3.Error as error:
-            print("The names already asked could not be recorded as used: %s" % error,
-                  file=sys.stderr)
-        if not stopped:
-            raise
-        print("Stopped by %s. Names already asked, and recorded as used: %d. "
-              "This run does not count." % (stopped, len(asked)), file=sys.stderr)
-        return code
+        return test_run(args, conn)
+    except sqlite3.Error as exc:
+        raise sqlite3.OperationalError(
+            "%s\nOnly the names with a result above are recorded, and this run is not "
+            "counted." % exc)
 
 
 # What a line says when a question got no answer for a reason of its own.
@@ -832,9 +860,9 @@ def control_note(which, result):
                              else " returned " + result["status"])
 
 
-def test_run(args, conn, asked):
-    """One test run. The ids of the names asked are added to ASKED as it goes,
-    and None right before the commit that records the run."""
+def test_run(args, conn):
+    """One test run. A name is recorded before its line is printed, so a run that
+    ends early has recorded every name with a line."""
     if args.count and not conn.execute(
             "SELECT 1 FROM domains WHERE retired = 0 LIMIT 1").fetchone():
         print("No names left to ask for: all %d are retired. "
@@ -902,10 +930,8 @@ def test_run(args, conn, asked):
     slow = resolved = truncated = 0
     unexplained = False
     failed_controls = failed
-    dead = []
-    books = []
+    dead = []       # said not to exist, and not retired
     for row in rows:
-        asked.append(row["id"])
         r = query_with_retry(row["name"], server, args.timeout, args.retries)
         flag = "  [AD]" if r["ad"] else ""
         mark_used = True
@@ -925,9 +951,9 @@ def test_run(args, conn, asked):
         elif r["status"] == "TRUNCATED":
             verdict, truncated = "truncated, not judged", truncated + 1
         elif r["rcode"] == 3:
-            # Believed only when another name resolves; decided after the loop.
+            # Believed only when another name resolves, before or after it.
             verdict = "does not exist"
-            dead.append(row["id"])
+            dead.append(row["name"])
         elif r["first_timeout"] and r["rcode"] == 0 and r["answers"]:
             # Recovered on retry. If the retry was fast the resolver had already
             # cached it, so the chain worked — we were just impatient.
@@ -948,46 +974,41 @@ def test_run(args, conn, asked):
             notes.append("'%s' -> %s" % (row["name"], r["status"]))
             mark_used = False
 
-        # Written after the last answer: the database is not kept locked while
-        # this waits for one.
-        books.append((now_iso() if mark_used else None, r["status"], row["id"]))
+        # Once a name has resolved the chain works, so the dead ones are gone.
+        gone = dead if resolved else []
+        record(conn, row["name"], r["status"], mark_used, gone)
+        retired += len(gone)
+        if gone:
+            dead = []
 
         tries = "" if r["attempts"] == 1 else "  (x%d)" % r["attempts"]
         print("  %-38s %-9s %7.1f ms  %s%s%s"
               % (row["name"][:38], r["status"], r["ms"], verdict, flag, tries))
 
-    conn.executemany("UPDATE domains SET used_at = COALESCE(?, used_at), "
-                     "last_rcode = ? WHERE id = ?", books)
     passed += resolved
     failed_names = failed - failed_controls
     all_dead = bool(rows) and len(dead) == len(rows)
-    if resolved:
-        # The chain worked, so these domains are gone. Not a failure.
-        retired = len(dead)
-        conn.executemany("UPDATE domains SET retired = 1 WHERE id = ?",
-                         [(number,) for number in dead])
-    elif all_dead:
+    if all_dead:
         failed += 1
         notes.append('the resolver answered "does not exist" for every real name '
                      "asked (%d of %d), so it is probably answering that to "
                      "everything; no name was retired" % (len(dead), len(rows)))
-    elif rows and not failed_names:
+    elif rows and not resolved and not failed_names:
         failed += 1
         notes.append("none of the %d real names asked could be shown to resolve"
                      % len(rows))
 
-    conn.execute(
-        "INSERT INTO runs (started_at, resolver, passed, failed, retired, notes) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (now_iso(), resolver, passed, failed, retired,
-         "; ".join(notes) if notes else None))
-    asked.append(None)
-    conn.commit()
-
-    print("=" * 68)
-    print("passed %d   failed %d   retired %d%s%s"
-          % (passed, failed, retired, ("   slow %d" % slow) if slow else "",
-             ("   truncated %d" % truncated) if truncated else ""))
+    print("=" * 68, flush=True)
+    with signals_held():        # the run is counted and says so, or neither
+        with conn:
+            conn.execute(
+                "INSERT INTO runs (started_at, resolver, passed, failed, retired, notes) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (now_iso(), resolver, passed, failed, retired,
+                 "; ".join(notes) if notes else None))
+        print("passed %d   failed %d   retired %d%s%s"
+              % (passed, failed, retired, ("   slow %d" % slow) if slow else "",
+                 ("   truncated %d" % truncated) if truncated else ""), flush=True)
     if truncated:
         print("\nTruncated: the resolver did answer, but the answer was too big for one\n"
               "UDP packet and arrived cut short. This tool does not ask again over\n"
@@ -1001,7 +1022,7 @@ def test_run(args, conn, asked):
         print("\nFAILURES:")
         for n in notes:
             print("  - %s" % n)
-    if dead and not resolved and not all_dead:
+    if dead and not all_dead:
         print("\nNot retired: %d names the resolver says do not exist, because no other\n"
               "name resolved in this run." % len(dead))
     if unexplained:
@@ -1088,12 +1109,20 @@ def seconds(text):
         "'%s' is not a number of seconds from 0.1 to 3600" % text)
 
 
-def drop_output():
-    """Write what still can be written, and the rest nowhere, for a quiet exit."""
-    try:
-        sys.stdout.flush()
-    except OSError:
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+def leave(status, message=""):
+    """Write out what was printed, then MESSAGE. Returns STATUS, the exit status.
+
+    What cannot be written any more goes nowhere, or Python would meet it again on
+    its way out and change the status.
+    """
+    for stream, text in (sys.stdout, ""), (sys.stderr, message and message + "\n"):
+        try:
+            if stream:
+                stream.write(text)
+                stream.flush()
+        except OSError:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
+    return status
 
 
 def main():
@@ -1128,25 +1157,27 @@ def main():
         sys.stdout.reconfigure(errors="backslashreplace")
 
     try:
-        code = {
-            "init": cmd_init,
-            "run": cmd_run,
-            "stats": cmd_stats,
-            "reset": cmd_reset,
-        }[args.command](args)
-        sys.stdout.flush()
-        return code
+        try:
+            code = {
+                "init": cmd_init,
+                "run": cmd_run,
+                "stats": cmd_stats,
+                "reset": cmd_reset,
+            }[args.command](args)
+            print(end="", flush=True)
+            return code
+        except sqlite3.Error as exc:
+            return leave(1, "Cannot use the database '%s': %s" % (args.db, exc))
+        except BrokenPipeError:         # the reader of the output has gone away
+            return leave(1)
+        except OSError as exc:
+            return leave(1, "Stopped by an error of the system: %s" % exc)
+    except Stopped as exc:      # also when it comes during one of the above
+        return leave(exc.code, "Stopped by %s. The names with a result above are "
+                     "recorded. A run is counted\nonly when its 'passed' line is "
+                     "shown." % exc.sender)
     except KeyboardInterrupt:
-        print("Stopped by Ctrl+C.", file=sys.stderr)
-        return 130
-    except sqlite3.Error as exc:
-        print("Cannot use the database '%s': %s" % (args.db, exc), file=sys.stderr)
-        return 1
-    except OSError as exc:
-        drop_output()
-        if not isinstance(exc, BrokenPipeError):    # that reader has gone away
-            print("Stopped by an error of the system: %s" % exc, file=sys.stderr)
-        return 1
+        return leave(130, "Stopped by Ctrl+C.")
 
 
 if __name__ == "__main__":

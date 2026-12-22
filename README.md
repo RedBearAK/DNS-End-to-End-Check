@@ -79,7 +79,7 @@ Then the names from the collection:
 |---|---|
 | `OK` | An address for the name |
 | `NODATA (…)` | The name exists, but no IPv4 address came with the answer: none at all (`no A record`), only a pointer to another name (`alias only, no address`), or only records of other kinds. Not a failure |
-| `does not exist` | The resolver says there is no such name. Domains do expire, so one now and then is normal. The name is retired (never used again) and does not count as a failure, as long as another name in the same run was found |
+| `does not exist` | The resolver says there is no such name. Domains do expire, so one now and then is normal. The name is retired (never used again) and does not count as a failure, as long as another name in the same run was found, before it or after it |
 | `SLOW (resolved …)` | Nothing on the first try in the time allowed, an answer on a later one. Not a failure |
 | `truncated, not judged` | An answer too big for one network packet, which arrived cut short. It counts neither as passed nor as failed |
 | `NO ANSWER` | Nothing, even after trying again |
@@ -100,7 +100,9 @@ When an answer takes longer than about 2 seconds, a line says what the tool is w
   ... waiting for resolver '192.168.1.1' to answer for 'garden-tools.example': try 1 of 2, 2 s so far, this try ends after 10 s and another one follows
 ```
 
-With a resolver that does not answer at all, a run takes about two minutes, because each question is given 10 seconds and each name is tried twice. `--timeout 2` makes that shorter. You can stop a run at any time with Ctrl+C. The names it has already asked for are recorded as used, and the run is not counted. The same holds when it is stopped by a signal that ends a program in the ordinary way (`SIGTERM`, or the `SIGHUP` of a closed terminal window), or by an error. A kill that cannot be caught (`kill -9`) or a power loss records nothing.
+With a resolver that does not answer at all, a run takes about two minutes, because each question is given 10 seconds and each name is tried twice. `--timeout 2` makes that shorter. You can stop a run at any time with Ctrl+C. Each name is recorded as soon as its result is known (as used, as gone, or, without a usable answer, as one to ask for again), before its line is printed and before the next name is asked for. So the names with a line in the output are recorded when a run is stopped. The name being waited for stays as it was and may come up again. The run itself is counted at its end, together with its `passed` line: stopped before that, it is not counted. The same holds when it is stopped by a signal that ends a program in the ordinary way (`SIGTERM`, or the `SIGHUP` of a closed terminal window). After an error, a kill that cannot be caught (`kill -9`) or a power loss, the names recorded until then stay recorded too.
+
+Before the first question, a run checks that it can write to its database, and stops with a message if it cannot.
 
 ## Why it picks unusual names
 
@@ -171,7 +173,7 @@ For use in scripts, the exit status is:
 | Status | Meaning |
 |---|---|
 | 0 | The command did its work, and in a run nothing failed |
-| 1 | Something failed in a run, or the command could not do its work: for example no collection of names yet, a `--db` folder that does not exist, a download that did not work, or output that could not be written |
+| 1 | Something failed in a run, or the command could not do its work: for example no collection of names yet, a `--db` folder that does not exist, a database that cannot be written, a download that did not work, or output that could not be written |
 | 2 | The command line was refused: an unknown command or option, or a value that cannot be used, such as a `--resolver` that is no address and no known host name |
 | 130 | Stopped with Ctrl+C |
 | 143, 129 | A run was stopped by `SIGTERM` or `SIGHUP` |

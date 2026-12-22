@@ -6,6 +6,7 @@ Run: python3 -m unittest discover -s tests
 
 import ast
 import contextlib
+import fcntl
 import io
 import os
 import pty
@@ -15,6 +16,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import termios
 import threading
 import time
 import unittest
@@ -380,10 +382,21 @@ class Waiting(RunCase):
 
 class StopCase(RunCase):
 
-    def used(self):
+    STOPPED = ("Stopped by %s. The names with a result above are recorded. A run is "
+               "counted\nonly when its 'passed' line is shown.\n")
+    SIGNALS = ((signal.SIGTERM, "SIGTERM", 143), (signal.SIGHUP, "SIGHUP", 129),
+               (signal.SIGINT, "Ctrl+C", 130))
+
+    def names_where(self, condition):
         with closing(sqlite3.connect(self.database)) as connection:
             return {row[0] for row in connection.execute(
-                "SELECT name FROM domains WHERE used_at IS NOT NULL")}
+                "SELECT name FROM domains WHERE " + condition)}
+
+    def used(self):
+        return self.names_where("used_at IS NOT NULL")
+
+    def assertRuns(self, count):
+        self.assertIn("test runs     : %d\n" % count, self.command("stats").stdout)
 
     def stop_when_asked(self, number, answer, sent=signal.SIGINT):
         """Start a run, send a signal (Ctrl+C) when question NUMBER is waiting."""
@@ -393,61 +406,50 @@ class StopCase(RunCase):
             if count >= number:
                 reached.set()
                 return None
-            return answer(packet)
+            return answer(packet, count)
         server = self.resolver(silent_from_there)
         with self.started("run", "--resolver", "127.0.0.1", "--timeout", "40",
                           port=server.port) as process:
-            self.assertTrue(reached.wait(timeout=20))
+            self.assertTrue(reached.wait(timeout=READ_LIMIT))
             process.send_signal(sent)
-            out, err = process.communicate(timeout=20)
+            out, err = process.communicate(timeout=READ_LIMIT)
         return process.returncode, out.decode(), err.decode(), server.asked
 
-    def act_during_the_commit(self, answer, act):
-        """Start a run and call ACT while its last write waits for a reader."""
-        self.variables["PYTHONUNBUFFERED"] = "1"
-        port = self.resolver(answer).port
-        with closing(sqlite3.connect(self.database, isolation_level=None)) as reader:
-            reader.execute("BEGIN")
-            reader.execute("SELECT COUNT(*) FROM domains").fetchone()
-            with self.started("run", "--resolver", "127.0.0.1", port=port) as process:
-                limit = time.monotonic() + 20
-                while not os.path.exists(self.database + "-journal"):
-                    self.assertLess(time.monotonic(), limit, "no write began")
-                    time.sleep(0.02)
-                time.sleep(0.5)     # from the first change to the commit
-                act(process)
-                reader.execute("COMMIT")
-                self.limit_time(READ_LIMIT)
-                err = process.stderr.read()
-                return process.wait(timeout=20), err.decode()
+    def run_with(self, before, *added, answer=healthy):
+        """A run of the script with the lines ADDED in front of the line BEFORE."""
+        space = before[:len(before) - len(before.lstrip())]
+        self.script_changes = [
+            (before, "".join(space + line + "\n" for line in added) + before)]
+        server = self.resolver(answer)
+        with self.started("run", "--resolver", "127.0.0.1", port=server.port) as process:
+            out, err = process.communicate(timeout=READ_LIMIT)
+        self.script_changes = []
+        return process.returncode, out.decode(), err.decode(), server.asked
+
+
+def send(*signals):
+    """A line of Python with which the script sends itself SIGNALS."""
+    return "; ".join("os.kill(os.getpid(), %d)" % one for one in signals)
 
 
 class StoppedWithControlC(StopCase):
 
-    def test_names_already_asked_are_recorded_as_used(self):
-        for number in (3, 5, 7):
-            with self.subTest(number=number):
-                self.assertEqual(self.command("init", "--force").returncode, 0)
-                code, out, err, asked = self.stop_when_asked(number, healthy)
-                self.assertEqual(code, 130)
-                self.assertEqual(err, "Stopped by Ctrl+C. Names already asked, and "
-                                 "recorded as used: %d. This run does not count.\n"
-                                 % (number - 2))
-                self.assertNotIn("passed", out)
-                self.assertEqual(self.used(), set(asked[2:]))
-                self.assertIn("test runs     : 0", self.command("stats").stdout)
-
     def test_during_the_controls(self):
         code, out, err, asked = self.stop_when_asked(2, healthy)
         self.assertEqual((code, self.used()), (130, set()))
-        self.assertEqual(len(err.splitlines()), 1)
+        self.assertEqual(err, self.STOPPED % "Ctrl+C")
 
-    def test_nothing_is_retired_by_a_stopped_run(self):
-        self.stop_when_asked(6, lambda packet: reply_to(
-            packet, records=SITES["plain-shop.example"])
-            if question_name(packet) == "plain-shop.example"
-            else reply_to(packet, NXDOMAIN))
-        self.assertIn("  retired     : 0  ", self.command("stats").stdout)
+    def test_dead_names_are_retired_once_another_one_resolved(self):
+        def third_and_fifth_dead(packet, number):
+            return (reply_to(packet, records=SITES["plain-shop.example"])
+                    if number == 4 else reply_to(packet, NXDOMAIN))
+        for number, retired in ((4, []), (5, [2]), (6, [2, 4]), (7, [2, 4, 5])):
+            with self.subTest(number=number):
+                self.assertEqual(self.command("init", "--force").returncode, 0)
+                code, out, err, asked = self.stop_when_asked(number, third_and_fifth_dead)
+                self.assertEqual(code, 130)
+                self.assertEqual(self.names_where("retired = 1"),
+                                 {asked[place] for place in retired})
 
     def test_during_another_command(self):
         program = self.load()
@@ -827,21 +829,59 @@ class NamesUsedWhateverHappens(StopCase):
             if question_name(packet) == "plain-shop.example":
                 return reply_to(packet, SERVFAIL)
             return healthy(packet)
-        done = self.act_during_the_commit(answer, lambda process: process.stdout.close())
-        self.assertEqual(done, (1, ""))
+        code, out, err, asked = self.run_with(
+            '        print("passed %d ', "reader, writer = os.pipe()", "os.close(reader)",
+            "os.dup2(writer, 1)", answer=answer)
+        self.assertEqual((code, err), (1, ""))
         self.assertEqual(self.used(), set(SITES) - {"plain-shop.example"})
-        self.assertIn("test runs     : 1", self.command("stats").stdout)
+        self.assertRuns(1)
+
+    def database_that_refuses(self, change, condition="1"):
+        """Let the database refuse a CHANGE, once CONDITION holds."""
+        with closing(sqlite3.connect(self.database)) as connection:
+            connection.execute("CREATE TRIGGER refusal BEFORE %s WHEN %s BEGIN "
+                               "SELECT RAISE(ABORT, 'no more room'); END"
+                               % (change, condition))
+            connection.commit()
+
+    def assertRecordedAsShown(self, done, count):
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.stderr, (
+            "Cannot use the database '%s': no more room\nOnly the names with a result "
+            "above are recorded, and this run is not counted.\n" % self.database))
+        shown = {name for name in SITES if "  %s " % name in done.stdout}
+        self.assertEqual(len(shown), count, done.stdout)
+        self.assertEqual(self.used(), shown)
+        self.assertNotIn("passed", done.stdout)
+        self.assertRuns(0)
 
     def test_database_error_at_the_end(self):
-        with closing(sqlite3.connect(self.database)) as connection:
-            connection.execute("CREATE TRIGGER full BEFORE INSERT ON runs BEGIN "
-                               "SELECT RAISE(ABORT, 'no more runs'); END")
-            connection.commit()
-        done = self.run_against(healthy, "--count", "3")
+        self.database_that_refuses("INSERT ON runs")
+        self.assertRecordedAsShown(self.run_against(healthy, "--count", "3"), 3)
+
+    def test_database_error_in_the_middle(self):
+        self.database_that_refuses(
+            "UPDATE ON domains",
+            "(SELECT COUNT(*) FROM domains WHERE used_at IS NOT NULL) = 2")
+        self.assertRecordedAsShown(self.run_against(healthy), 2)
+        self.assertEqual(len(self.server.asked), 2 + 3)     # and then no more
+
+    def test_collection_replaced_during_the_run(self):
+        """A name that is no longer there cannot be recorded."""
+        def answer(packet, number):
+            if number == 5:
+                with closing(sqlite3.connect(self.database)) as connection:
+                    connection.execute("DELETE FROM domains WHERE name = ?",
+                                       (question_name(packet),))
+                    connection.commit()
+            return healthy(packet)
+        done = self.run_against(answer)
         self.assertEqual(done.returncode, 1)
-        self.assertIn("Cannot use the database '%s': no more runs" % self.database,
-                      done.stderr)
-        self.assertEqual(self.used(), set(self.server.asked[2:]))
+        self.assertIn("a name asked in this run is no longer in it\nOnly the names with "
+                      "a result above are recorded", done.stderr)
+        self.assertNotIn(self.server.asked[4], done.stdout)
+        self.assertEqual(self.used(), set(self.server.asked[2:4]))
+        self.assertRuns(0)
 
     def test_any_other_error(self):
         server = self.resolver(healthy)
@@ -860,7 +900,7 @@ class NamesUsedWhateverHappens(StopCase):
                 contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(RuntimeError, "unforeseen"):
                 program.main()
-        self.assertEqual(self.used(), set(asked))
+        self.assertEqual(self.used(), set(asked[:2]))
 
     def test_output_that_is_full(self):
         if not os.path.exists("/dev/full"):
@@ -875,53 +915,147 @@ class NamesUsedWhateverHappens(StopCase):
         self.assertIn(b"Stopped by an error of the system: ", done.stderr)
 
 
+class DatabaseThatCannotBeWritten(StopCase):
+
+    @unittest.skipIf(os.geteuid() == 0, "root may write everywhere")
+    def test_refused_before_the_first_question(self):
+        folder = os.path.dirname(self.database)
+        self.script_copy()
+        for path, mode in ((self.database, 0o400), (folder, 0o500)):
+            with self.subTest(path=path):
+                usual = os.stat(path).st_mode
+                os.chmod(path, mode)
+                try:
+                    done = self.run_against(healthy)
+                finally:
+                    os.chmod(path, usual)
+                self.assertEqual((done.returncode, done.stdout), (1, ""))
+                self.assertRegex(done.stderr, "^Cannot use the database '%s': [^\n]*"
+                                 "(readonly|unable to open)[^\n]*\n$"
+                                 % re.escape(self.database))
+                self.assertEqual(self.server.asked, [])
+
+    def test_check_changes_nothing(self):
+        with open(self.database, "rb") as handle:
+            before = handle.read()
+        self.assertEqual(self.command("run").returncode, 1)     # it has no resolver
+        with open(self.database, "rb") as handle:
+            self.assertEqual(handle.read(), before)
+
+
 class StoppedByASignal(StopCase):
 
-    SIGNALS = ((signal.SIGTERM, "SIGTERM", 143), (signal.SIGHUP, "SIGHUP", 129))
-
-    def test_names_already_asked_are_recorded_as_used(self):
+    def test_while_a_name_is_waited_for(self):
+        """The names before it are recorded, and it stays as it was."""
         for sent, name, status in self.SIGNALS:
-            for number in (2, 3, 5):        # the first two are the controls
+            for number in (2, 3, 5, 7):     # the first two are the controls
                 with self.subTest(name=name, number=number):
                     self.assertEqual(self.command("init", "--force").returncode, 0)
                     code, out, err, asked = self.stop_when_asked(number, healthy, sent)
-                    self.assertEqual(code, status)
-                    self.assertEqual(err, "Stopped by %s. Names already asked, and "
-                                     "recorded as used: %d. This run does not count.\n"
-                                     % (name, number - 2))
+                    self.assertEqual((code, err), (status, self.STOPPED % name))
                     self.assertNotIn("passed", out)
-                    self.assertEqual(self.used(), set(asked[2:]))
-                    self.assertIn("test runs     : 0", self.command("stats").stdout)
+                    self.assertEqual(self.used(), set(asked[2:number - 1]))
+                    self.assertEqual({one for one in SITES if "  %s " % one in out},
+                                     self.used())
+        self.assertRuns(0)
 
-    def test_during_the_final_write(self):
-        """It takes effect once the commit is through, so the run counts."""
-        for turn, (sent, name, status) in enumerate(self.SIGNALS, 1):
+    def test_between_two_names(self):
+        for sent, name, status in self.SIGNALS:
             with self.subTest(name=name):
                 self.assertEqual(self.command("init", "--force").returncode, 0)
-                code, err = self.act_during_the_commit(
-                    healthy, lambda process, sent=sent: process.send_signal(sent))
-                self.assertEqual((code, err), (status, "Stopped by %s.\n" % name))
-                self.assertEqual(self.used(), set(SITES))
-                self.assertIn("test runs     : %d" % turn, self.command("stats").stdout)
+                code, out, err, asked = self.run_with(
+                    '        r = query_with_retry(row["name"]',
+                    "if row is rows[3]: " + send(sent))
+                self.assertEqual((code, err), (status, self.STOPPED % name))
+                self.assertEqual(len(asked), 2 + 3)
+                self.assertEqual(self.used(), set(asked[2:]))
+                self.assertNotIn("passed", out)
+        self.assertRuns(0)
 
-    def test_just_before_the_commit(self):
-        """The books are written but not committed: the run does not count."""
-        self.script_changes = [("    asked.append(None)\n",
-                                "    asked.append(None)\n"
-                                "    os.kill(os.getpid(), signal.SIGTERM)\n")]
-        done = self.run_against(healthy)
-        self.assertEqual(done.returncode, 143)
-        self.assertIn("recorded as used: 5. This run does not count.", done.stderr)
-        self.assertEqual(self.used(), set(SITES))
-        self.assertIn("test runs     : 0", self.command("stats").stdout)
+    def test_around_the_record_of_a_name(self):
+        """A name with a line is recorded; one without may be, never the reverse."""
+        for before, recorded in (("        gone = dead if resolved", 2),
+                                 ('        tries = "" if r[', 3)):
+            with self.subTest(before=before):
+                self.assertEqual(self.command("init", "--force").returncode, 0)
+                code, out, err, asked = self.run_with(
+                    before, "if row is rows[2]: " + send(signal.SIGTERM))
+                self.assertEqual(code, 143)
+                self.assertEqual(self.used(), set(asked[2:2 + recorded]))
+                self.assertEqual({one for one in SITES if "  %s " % one in out},
+                                 set(asked[2:4]))
 
-    def test_second_signal_changes_nothing(self):
-        self.script_changes = [("            conn.rollback()\n",
-                                "            os.kill(os.getpid(), signal.SIGHUP)\n"
-                                "            conn.rollback()\n")]
+    def test_during_the_record_of_a_name(self):
+        """What was not committed is undone as a whole."""
+        code, out, err, asked = self.run_with(
+            "        if changed != 1 + len(gone):", "if gone: " + send(signal.SIGTERM),
+            answer=lambda packet, number: healthy(packet) if number != 3
+            else reply_to(packet, NXDOMAIN))
+        self.assertEqual(code, 143)
+        self.assertEqual(self.names_where("retired = 1"), set())
+        self.assertEqual(self.used(), {asked[2]})
+
+    def test_before_and_during_the_count_of_the_run(self):
+        """Counted with the line that says so, or neither."""
+        for sent, name, status in self.SIGNALS:
+            for before, counted in (('    print("=" * 68, flush=True)\n', False),
+                                    ("        with conn:\n            conn.execute(\n"
+                                     '                "INSERT INTO runs', True),
+                                    ('        print("passed %d ', True)):
+                with self.subTest(name=name, before=before):
+                    os.remove(self.database)
+                    self.assertEqual(self.command("init").returncode, 0)
+                    code, out, err, asked = self.run_with(before, send(sent))
+                    self.assertEqual((code, err), (status, self.STOPPED % name))
+                    self.assertEqual("passed 7   failed 0" in out, counted)
+                    self.assertEqual(self.used(), set(SITES))
+                    self.assertRuns(int(counted))
+
+    def test_several_signals_at_once(self):
+        """The lowest number comes first, and the others change nothing."""
+        code, out, err, asked = self.run_with(
+            '        print("passed %d ', send(signal.SIGTERM, signal.SIGHUP, signal.SIGINT))
+        self.assertEqual((code, err), (129, self.STOPPED % "SIGHUP"))
+
+    def test_further_signals_on_the_way_out(self):
+        self.script_changes = [("    for stream, text in ",
+                                "    %s\n    for stream, text in " % send(
+                                    signal.SIGHUP, signal.SIGINT, signal.SIGTERM))]
         code, out, err, asked = self.stop_when_asked(4, healthy, signal.SIGTERM)
-        self.assertEqual((code, len(err.splitlines())), (143, 1), err)
-        self.assertEqual(self.used(), set(asked[2:]))
+        self.assertEqual((code, err), (143, self.STOPPED % "SIGTERM"))
+        self.assertEqual(self.used(), {asked[2]})
+
+    def test_terminal_window_is_closed(self):
+        """Nothing can be written any more, and the exit status is still that of
+        the signal."""
+        reached = threading.Event()
+
+        def answer(packet, number):
+            if number < 5:
+                return healthy(packet)
+            reached.set()
+        server = self.resolver(answer)
+        ours, theirs = pty.openpty()
+
+        def own_terminal():
+            os.setsid()
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+            signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        surroundings = self.surroundings()
+        surroundings.update(stdin=theirs, stdout=theirs, stderr=theirs)
+        process = subprocess.Popen(
+            [sys.executable, self.script_copy(server.port), "run", "--resolver",
+             "127.0.0.1", "--timeout", "40"], preexec_fn=own_terminal, **surroundings)
+        try:
+            os.close(theirs)
+            self.assertTrue(reached.wait(timeout=READ_LIMIT))
+            os.close(ours)
+            self.assertEqual(process.wait(timeout=READ_LIMIT), 129)
+        finally:
+            process.kill()
+            process.wait(timeout=10)
+        self.assertEqual(self.used(), set(server.asked[2:4]))
+        self.assertRuns(0)
 
     def test_signal_that_was_switched_off_stays_off(self):
         """As nohup does it."""
