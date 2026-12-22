@@ -245,13 +245,14 @@ class ScriptCase(unittest.TestCase):
             encoding="utf-8", timeout=COMMAND_LIMIT, **self.surroundings())
 
     @contextlib.contextmanager
-    def started(self, *arguments, port=9):
+    def started(self, *arguments, port=9, ignoring=()):
         """The copy as a process that is still running; killed at the end."""
+        def signals():      # the usual ones work, whatever the tests run under
+            for one in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                signal.signal(one, signal.SIG_IGN if one in ignoring else signal.SIG_DFL)
         process = subprocess.Popen(
             [sys.executable, self.script_copy(port)] + list(arguments), bufsize=0,
-            # Ctrl+C must work even where the tests run with it switched off.
-            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
-            **self.surroundings())
+            preexec_fn=signals, **self.surroundings())
         try:
             yield process
         finally:

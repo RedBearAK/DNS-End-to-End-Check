@@ -88,6 +88,7 @@ import os
 import random
 import re
 import shlex
+import signal
 import socket
 import sqlite3
 import string
@@ -101,7 +102,7 @@ from email.utils import parsedate_to_datetime
 from io import BufferedReader, BytesIO
 from urllib.request import Request, urlopen
 
-VERSION = "20261221.4"
+VERSION = "20261221.5"
 
 TRANCO_URL = "https://tranco-list.eu/top-1m.csv.zip"
 RESOLV_CONF = "/etc/resolv.conf"
@@ -757,6 +758,23 @@ def wants_download(path):
     return answer.strip().lower() in ("y", "yes")
 
 
+def catch_signals():
+    """Let SIGTERM and SIGHUP end the run by an exception, as Ctrl+C does.
+
+    One that was switched off when the program started, as nohup does, stays off.
+    """
+    caught = [getattr(signal, name) for name in ("SIGTERM", "SIGHUP")
+              if hasattr(signal, name)]
+    caught = [one for one in caught if signal.getsignal(one) == signal.SIG_DFL]
+
+    def stop(number, frame):
+        for one in caught:          # a second one must not cut the recording short
+            signal.signal(one, signal.SIG_IGN)
+        raise SystemExit(128 + number)
+    for one in caught:
+        signal.signal(one, stop)
+
+
 def cmd_run(args):
     conn = open_existing(args.db)
     if not count_names(conn):
@@ -770,11 +788,22 @@ def cmd_run(args):
 
     asked = []
     try:
+        catch_signals()
         return test_run(args, conn, asked)
     except BaseException as exc:
+        stopped, code = None, 130
+        if isinstance(exc, KeyboardInterrupt):
+            stopped = "Ctrl+C"
+        elif isinstance(exc, SystemExit):
+            stopped, code = signal.Signals(exc.code - 128).name, exc.code
         # Whatever ended the run, the names asked may now be in a cache.
-        if None in asked:       # the run is in the database already
+        if (None in asked and not conn.in_transaction
+                and not isinstance(exc, sqlite3.Error)):
+            # The commit went through: the run is in the database.
+            if code != 130:
+                print("Stopped by %s." % stopped, file=sys.stderr)
             raise
+        asked = [number for number in asked if number is not None]
         try:
             conn.rollback()
             conn.executemany("UPDATE domains SET used_at = ? WHERE id = ?",
@@ -783,11 +812,11 @@ def cmd_run(args):
         except sqlite3.Error as error:
             print("The names already asked could not be recorded as used: %s" % error,
                   file=sys.stderr)
-        if not isinstance(exc, KeyboardInterrupt):
+        if not stopped:
             raise
-        print("Stopped by Ctrl+C. Names already asked, and recorded as used: %d. "
-              "This run does not count." % len(asked), file=sys.stderr)
-        return 130
+        print("Stopped by %s. Names already asked, and recorded as used: %d. "
+              "This run does not count." % (stopped, len(asked)), file=sys.stderr)
+        return code
 
 
 # What a line says when a question got no answer for a reason of its own.
@@ -805,7 +834,7 @@ def control_note(which, result):
 
 def test_run(args, conn, asked):
     """One test run. The ids of the names asked are added to ASKED as it goes,
-    and None once the run is recorded."""
+    and None right before the commit that records the run."""
     if args.count and not conn.execute(
             "SELECT 1 FROM domains WHERE retired = 0 LIMIT 1").fetchone():
         print("No names left to ask for: all %d are retired. "
@@ -952,8 +981,8 @@ def test_run(args, conn, asked):
         "VALUES (?, ?, ?, ?, ?, ?)",
         (now_iso(), resolver, passed, failed, retired,
          "; ".join(notes) if notes else None))
-    conn.commit()
     asked.append(None)
+    conn.commit()
 
     print("=" * 68)
     print("passed %d   failed %d   retired %d%s%s"

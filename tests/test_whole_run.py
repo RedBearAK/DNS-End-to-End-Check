@@ -375,15 +375,15 @@ class Waiting(RunCase):
         self.assertIn("full chain", "".join(seen))
 
 
-class StoppedWithControlC(RunCase):
+class StopCase(RunCase):
 
     def used(self):
         with closing(sqlite3.connect(self.database)) as connection:
             return {row[0] for row in connection.execute(
                 "SELECT name FROM domains WHERE used_at IS NOT NULL")}
 
-    def stop_when_asked(self, number, answer):
-        """Start a run, send Ctrl+C when question NUMBER is waiting."""
+    def stop_when_asked(self, number, answer, sent=signal.SIGINT):
+        """Start a run, send a signal (Ctrl+C) when question NUMBER is waiting."""
         reached = threading.Event()
 
         def silent_from_there(packet, count):
@@ -395,9 +395,30 @@ class StoppedWithControlC(RunCase):
         with self.started("run", "--resolver", "127.0.0.1", "--timeout", "40",
                           port=server.port) as process:
             self.assertTrue(reached.wait(timeout=20))
-            process.send_signal(signal.SIGINT)
+            process.send_signal(sent)
             out, err = process.communicate(timeout=20)
         return process.returncode, out.decode(), err.decode(), server.asked
+
+    def act_during_the_commit(self, answer, act):
+        """Start a run and call ACT while its last write waits for a reader."""
+        self.variables["PYTHONUNBUFFERED"] = "1"
+        port = self.resolver(answer).port
+        with closing(sqlite3.connect(self.database, isolation_level=None)) as reader:
+            reader.execute("BEGIN")
+            reader.execute("SELECT COUNT(*) FROM domains").fetchone()
+            with self.started("run", "--resolver", "127.0.0.1", port=port) as process:
+                limit = time.monotonic() + 20
+                while not os.path.exists(self.database + "-journal"):
+                    self.assertLess(time.monotonic(), limit, "no write began")
+                    time.sleep(0.02)
+                time.sleep(0.5)     # from the first change to the commit
+                act(process)
+                reader.execute("COMMIT")
+                err = process.stderr.read()
+                return process.wait(timeout=20), err.decode()
+
+
+class StoppedWithControlC(StopCase):
 
     def test_names_already_asked_are_recorded_as_used(self):
         for number in (3, 5, 7):
@@ -756,12 +777,7 @@ class NumbersInOptions(RunCase):
                       self.command("stats", "--count", "3").stdout)
 
 
-class NamesUsedWhateverHappens(RunCase):
-
-    def used(self):
-        with closing(sqlite3.connect(self.database)) as connection:
-            return {row[0] for row in connection.execute(
-                "SELECT name FROM domains WHERE used_at IS NOT NULL")}
+class NamesUsedWhateverHappens(StopCase):
 
     def test_reader_of_the_output_goes_away(self):
         """A real pipe; each line is written at once, as on a terminal."""
@@ -822,6 +838,7 @@ class NamesUsedWhateverHappens(RunCase):
                 raise RuntimeError("unforeseen")
             return real(name, *others)
         with mock.patch.object(program, "query_with_retry", fails_the_third_time), \
+                mock.patch.object(signal, "signal"), \
                 mock.patch.object(program.sys, "argv", [
                     "dns-e2e-check", "run", "--resolver", "127.0.0.1"]), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -840,6 +857,74 @@ class NamesUsedWhateverHappens(RunCase):
         self.assertEqual(done.returncode, 1)
         self.assertNotIn(b"Traceback", done.stderr)
         self.assertIn(b"Stopped by an error of the system: ", done.stderr)
+
+
+class StoppedByASignal(StopCase):
+
+    SIGNALS = ((signal.SIGTERM, "SIGTERM", 143), (signal.SIGHUP, "SIGHUP", 129))
+
+    def test_names_already_asked_are_recorded_as_used(self):
+        for sent, name, status in self.SIGNALS:
+            for number in (2, 3, 5):        # the first two are the controls
+                with self.subTest(name=name, number=number):
+                    self.assertEqual(self.command("init", "--force").returncode, 0)
+                    code, out, err, asked = self.stop_when_asked(number, healthy, sent)
+                    self.assertEqual(code, status)
+                    self.assertEqual(err, "Stopped by %s. Names already asked, and "
+                                     "recorded as used: %d. This run does not count.\n"
+                                     % (name, number - 2))
+                    self.assertNotIn("passed", out)
+                    self.assertEqual(self.used(), set(asked[2:]))
+                    self.assertIn("test runs     : 0", self.command("stats").stdout)
+
+    def test_during_the_final_write(self):
+        """It takes effect once the commit is through, so the run counts."""
+        for turn, (sent, name, status) in enumerate(self.SIGNALS, 1):
+            with self.subTest(name=name):
+                self.assertEqual(self.command("init", "--force").returncode, 0)
+                code, err = self.act_during_the_commit(
+                    healthy, lambda process, sent=sent: process.send_signal(sent))
+                self.assertEqual((code, err), (status, "Stopped by %s.\n" % name))
+                self.assertEqual(self.used(), set(SITES))
+                self.assertIn("test runs     : %d" % turn, self.command("stats").stdout)
+
+    def test_just_before_the_commit(self):
+        """The books are written but not committed: the run does not count."""
+        self.script_changes = [("    asked.append(None)\n",
+                                "    asked.append(None)\n"
+                                "    os.kill(os.getpid(), signal.SIGTERM)\n")]
+        done = self.run_against(healthy)
+        self.assertEqual(done.returncode, 143)
+        self.assertIn("recorded as used: 5. This run does not count.", done.stderr)
+        self.assertEqual(self.used(), set(SITES))
+        self.assertIn("test runs     : 0", self.command("stats").stdout)
+
+    def test_second_signal_changes_nothing(self):
+        self.script_changes = [("            conn.rollback()\n",
+                                "            os.kill(os.getpid(), signal.SIGHUP)\n"
+                                "            conn.rollback()\n")]
+        code, out, err, asked = self.stop_when_asked(4, healthy, signal.SIGTERM)
+        self.assertEqual((code, len(err.splitlines())), (143, 1), err)
+        self.assertEqual(self.used(), set(asked[2:]))
+
+    def test_signal_that_was_switched_off_stays_off(self):
+        """As nohup does it."""
+        reached, go_on = threading.Event(), threading.Event()
+
+        def answer(packet, number):
+            if number == 4:
+                reached.set()
+                go_on.wait(timeout=20)
+            return healthy(packet)
+        server = self.resolver(answer)
+        with self.started("run", "--resolver", "127.0.0.1", "--timeout", "30",
+                          port=server.port, ignoring=(signal.SIGHUP,)) as process:
+            self.assertTrue(reached.wait(timeout=20))
+            process.send_signal(signal.SIGHUP)
+            go_on.set()
+            out, err = process.communicate(timeout=20)
+        self.assertEqual((process.returncode, err), (0, b""))
+        self.assertIn(b"passed 7", out)
 
 
 if __name__ == "__main__":
