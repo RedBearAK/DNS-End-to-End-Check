@@ -91,12 +91,10 @@ import struct
 import sys
 import time
 import zipfile
-import zlib
 from collections import namedtuple
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from http.client import HTTPException
-from io import BytesIO
+from io import BufferedReader, BytesIO
 from urllib.request import Request, urlopen
 
 VERSION = "20261221.4"
@@ -109,6 +107,8 @@ DNS_PORT = 53
 # What init accepts: the list is far smaller, so anything near this is not it.
 MAX_DOWNLOAD = 100 * 1024 * 1024
 MAX_UNPACKED = 500 * 1024 * 1024
+MAX_LINE = 1024
+MAX_ROWS = 5_000_000
 USUAL_DOWNLOAD = "about 10 MiB"
 
 # A wait for an answer is announced after this many seconds, then repeatedly.
@@ -613,30 +613,61 @@ def download(url):
     return b"".join(parts), date
 
 
+# A row of the list: a rank and a plain ASCII domain name.
+ROW = re.compile(rb"([0-9]{1,9}),(.*)\Z", re.DOTALL)
+NAME = re.compile(rb"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\Z")
+
+
 def read_list(blob):
-    """Return the (name, rank) rows of the corpus slice from the zipped list.
+    """Return the (name, rank) rows of the corpus slice from the zipped list, and
+    how many rows had no usable rank or, inside the slice, no usable name.
 
     The list is read to its end, past the slice: only then does zipfile compare
     the checksum, so that a damaged archive is refused.
     """
-    rows = []
+    rows, skipped, number = [], 0, 0
     with zipfile.ZipFile(BytesIO(blob)) as zf:
         if not zf.namelist():
             raise ValueError("the zip file is empty")
         # No more than the size stated here is ever unpacked.
-        refuse_over(MAX_UNPACKED, zf.infolist()[0].file_size, "the unpacked list")
-        with zf.open(zf.namelist()[0]) as fh:
-            for line in fh:
+        member = zf.infolist()[0]
+        refuse_over(MAX_UNPACKED, member.file_size, "the unpacked list")
+        if member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise ValueError("the list is packed with method %d; only stored (0) and "
+                             "deflated (8) are read" % member.compress_type)
+        with zf.open(member) as fh:
+            lines = BufferedReader(fh, 1 << 16)
+            while True:
+                line = lines.readline(MAX_LINE + 2)
+                if not line:
+                    break
+                number += 1
+                if number > MAX_ROWS:
+                    raise ValueError("the list has more than %d rows" % MAX_ROWS)
+                line = line.rstrip(b"\r\n")
+                if len(line) > MAX_LINE:
+                    raise ValueError("line %d of the list is longer than %d bytes"
+                                     % (number, MAX_LINE))
+                if not line:
+                    continue
+                row = ROW.match(line)
+                if not row:
+                    skipped += 1
+                    continue
+                rank = int(row.group(1))
+                if (not SLICE_START <= rank <= SLICE_END
+                        or len(rows) > SLICE_END - SLICE_START):
+                    continue
                 try:
-                    rank_s, name = line.decode().strip().split(",", 1)
-                    rank = int(rank_s)
-                    if not SLICE_START <= rank <= SLICE_END:
-                        continue
-                    encode_qname(name)      # a name that can be asked for
+                    if not NAME.match(row.group(2)):
+                        raise ValueError("not a plain name")
+                    name = row.group(2).decode("ascii")
+                    encode_qname(name)      # its lengths can be asked for
                 except ValueError:
+                    skipped += 1
                     continue
                 rows.append((name, rank))
-    return rows
+    return rows, skipped
 
 
 def cmd_init(args):
@@ -652,9 +683,8 @@ def cmd_init(args):
     try:
         blob, list_date = download(TRANCO_URL)
         print("  %s downloaded" % mebibytes(len(blob)), file=sys.stderr)
-        rows = read_list(blob)
-    except (OSError, HTTPException, zipfile.BadZipFile, zlib.error, EOFError,
-            NotImplementedError, RuntimeError, ValueError) as exc:
+        rows, skipped = read_list(blob)
+    except Exception as exc:    # whatever a library raises over a strange file
         print("Could not get the list from '%s': %s" % (TRANCO_URL, exc),
               file=sys.stderr)
         return 1
@@ -680,6 +710,8 @@ def cmd_init(args):
     conn.commit()
     print("Corpus built: %d domains (Tranco ranks %d-%d)."
           % (built, SLICE_START, SLICE_END))
+    if skipped:
+        print("Skipped %d rows without a usable rank and name." % skipped)
     return 0
 
 

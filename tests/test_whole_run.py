@@ -641,10 +641,16 @@ class OutputThatTakesOnlyAscii(RunCase):
 
     def test_values_from_outside_do_not_stop_a_run(self):
         other = self.path("donn\u00e9es.db")
-        write_list(self.list_file, ["250001,b\u00fccher.example", "250002,\u5e97.example",
+        write_list(self.list_file, ["250001,first.example", "250002,second.example",
                                     "250005,plain.example"])
         done = self.command("init", "--db", other)
         self.assertEqual(done.returncode, 0, done.stderr)
+        with closing(sqlite3.connect(other)) as connection:     # as if from elsewhere
+            connection.execute("UPDATE domains SET name = 'b\u00fccher.example' "
+                               "WHERE rank = 250001")
+            connection.execute("UPDATE domains SET name = '\u5e97.example' "
+                               "WHERE rank = 250002")
+            connection.commit()
 
         def answer(packet, number):
             return reply_to(packet, SERVFAIL if number > 2 else NXDOMAIN)

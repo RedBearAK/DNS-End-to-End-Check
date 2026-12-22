@@ -11,6 +11,7 @@ import io
 import os
 import sqlite3
 import stat
+import struct
 import unittest
 import zipfile
 from contextlib import closing
@@ -625,6 +626,84 @@ class FilesThatAreNotOurs(CorpusCase):
                                   % value, done.stderr)
         self.assertEqual(sorted(os.listdir(self.folder)), ["dns-e2e-check", "list.zip"])
         self.assertEqual(self.command("init", "--db", "./:odd").returncode, 0)
+
+
+class RowsOfTheList(CorpusCase):
+
+    def assertRefused(self, reason, *options):
+        done = self.command("init", "--force", *options)
+        self.assertNoTraceback(done)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn(reason, done.stderr)
+        self.assertEqual(self.query("SELECT COUNT(*) FROM domains"), [(7,)])
+
+    def test_only_plain_names_enter_and_the_others_are_counted(self):
+        done = self.build([
+            "250001,good-one.example", "250002,b\u00fccher.example", "250003,two words.example",
+            "250004,_dmarc.good_two.example", "250005,comma,inside.example",
+            "250006,tab\there.example", b"250007,nul\x00.example", "250008,star.*.example",
+            "2_5_0_0_0_9,digits.example", "\u0662\u0665\u0660\u0660\u0661\u0660,digits.example",
+            "250011,esc\x1b[31m.example", "250012,trailing-dot.example.", "250013,XN--P1AI",
+            "no comma at all", "7,b\u00fccher-outside.example", "600000,***"])
+        self.assertEqual(self.query("SELECT name FROM domains ORDER BY rank"),
+                         [("good-one.example",), ("_dmarc.good_two.example",), ("XN--P1AI",)])
+        self.assertIn("Skipped 11 rows without a usable rank and name.",
+                      done.stdout.splitlines())
+
+    def test_nothing_is_said_when_none_was_skipped(self):
+        self.assertNotIn("Skipped", self.build(
+            ["3,early.example", "250001,one.example", "", "250002,two.example"]).stdout)
+
+    def test_no_more_names_than_the_window_has_ranks(self):
+        self.script_changes = [("SLICE_END = 500_000", "SLICE_END = 250_006")]
+        done = self.build(["%d,site-%d.example" % (250001 + place % 4, place * place)
+                           for place in range(15)])
+        self.assertIn("Corpus built: 6 domains", done.stdout)
+
+    def test_line_at_the_limit_and_one_byte_over(self):
+        self.few_names(7)
+        self.script_copy()
+        for ending in (b"\r\n", b"\n"):
+            with self.subTest(ending=ending):
+                line = b"9," + b"a" * 1022
+                with zipfile.ZipFile(self.list_file, "w", zipfile.ZIP_DEFLATED) as archive:
+                    archive.writestr("list", b"250001,one.example" + ending + line + b"b"
+                                     + ending + b"250002,two.example" + ending)
+                self.assertRefused("line 2 of the list is longer than 1024 bytes")
+        write_list(self.list_file, ["250001,one.example", line, "250002,two.example"])
+        self.assertEqual(self.command("init", "--force").returncode, 0)
+        self.assertEqual(self.query("SELECT COUNT(*) FROM domains"), [(2,)])
+
+    def test_number_of_rows_at_the_limit_and_one_over(self):
+        self.few_names(7)
+        self.assertEqual(self.load().MAX_ROWS, 5000000)
+        rows = ["%d,%s" % (rank, list_name(rank)) for rank in range(250001, 250010)]
+        write_list(self.list_file, rows)
+        self.script_changes = [("MAX_ROWS = 5_000_000", "MAX_ROWS = 8")]
+        self.assertRefused("the list has more than 8 rows")
+        self.script_changes = [("MAX_ROWS = 5_000_000", "MAX_ROWS = 9")]
+        self.assertEqual(self.command("init", "--force").returncode, 0)
+
+    def test_other_ways_of_packing(self):
+        self.few_names(7)
+        for method in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
+            with self.subTest(method=method):
+                write_list(self.list_file, list_rows(), method=method)
+                self.assertRefused("the list is packed with method %d; only stored (0) "
+                                   "and deflated (8) are read" % method)
+
+    def test_no_error_of_a_library_escapes(self):
+        self.few_names(7)       # leaves a good list in place
+        for error in (struct.error("odd"), RuntimeError("odd"), KeyError("odd"),
+                      OverflowError("odd"), MemoryError("odd")):
+            with self.subTest(error=error):
+                program = self.load()
+                with mock.patch.object(program.zipfile, "ZipFile", side_effect=error), \
+                        mock.patch.object(program.sys, "argv",
+                                          ["dns-e2e-check", "init", "--force"]), \
+                        contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(program.main(), 1)
+                self.assertIn("Could not get the list from", err.getvalue())
 
 
 if __name__ == "__main__":
