@@ -8,9 +8,12 @@ import contextlib
 import io
 import re
 import select
+import signal
 import sqlite3
+import threading
 import unittest
 from contextlib import closing
+from unittest import mock
 
 from e2e_support import (NOERROR, NXDOMAIN, SERVFAIL, ScriptCase, address_record,
                          alias_record, question_name, reply_to, write_list)
@@ -345,6 +348,68 @@ class Waiting(RunCase):
                 seen.append(process.stdout.readline().decode())
             self.assertIsNone(process.poll())
         self.assertIn("full chain", "".join(seen))
+
+
+class StoppedWithControlC(RunCase):
+
+    def used(self):
+        with closing(sqlite3.connect(self.database)) as connection:
+            return {row[0] for row in connection.execute(
+                "SELECT name FROM domains WHERE used_at IS NOT NULL")}
+
+    def stop_when_asked(self, number, answer):
+        """Start a run, send Ctrl+C when question NUMBER is waiting."""
+        reached = threading.Event()
+
+        def silent_from_there(packet, count):
+            if count >= number:
+                reached.set()
+                return None
+            return answer(packet)
+        server = self.resolver(silent_from_there)
+        with self.started("run", "--resolver", "127.0.0.1", "--timeout", "40",
+                          port=server.port) as process:
+            self.assertTrue(reached.wait(timeout=20))
+            process.send_signal(signal.SIGINT)
+            out, err = process.communicate(timeout=20)
+        return process.returncode, out.decode(), err.decode(), server.asked
+
+    def test_names_already_asked_are_recorded_as_used(self):
+        for number in (3, 5, 7):
+            with self.subTest(number=number):
+                self.assertEqual(self.command("init", "--force").returncode, 0)
+                code, out, err, asked = self.stop_when_asked(number, healthy)
+                self.assertEqual(code, 130)
+                self.assertEqual(err, "Stopped by Ctrl+C. Names already asked, and "
+                                 "recorded as used: %d. This run does not count.\n"
+                                 % (number - 2))
+                self.assertNotIn("passed", out)
+                self.assertEqual(self.used(), set(asked[2:]))
+                self.assertIn("test runs     : 0", self.command("stats").stdout)
+
+    def test_during_the_controls(self):
+        code, out, err, asked = self.stop_when_asked(2, healthy)
+        self.assertEqual((code, self.used()), (130, set()))
+        self.assertEqual(len(err.splitlines()), 1)
+
+    def test_nothing_is_retired_by_a_stopped_run(self):
+        self.stop_when_asked(6, lambda packet: reply_to(
+            packet, records=SITES["plain-shop.example"])
+            if question_name(packet) == "plain-shop.example"
+            else reply_to(packet, NXDOMAIN))
+        self.assertIn("  retired     : 0  ", self.command("stats").stdout)
+
+    def test_during_another_command(self):
+        program = self.load()
+        with mock.patch.object(program, "cmd_stats", side_effect=KeyboardInterrupt), \
+                mock.patch.object(program.sys, "argv", ["dns-e2e-check", "stats"]), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            try:
+                code = program.main()
+            except KeyboardInterrupt:
+                code = "not caught"
+        self.assertEqual(code, 130)
+        self.assertEqual(err.getvalue(), "Stopped by Ctrl+C.\n")
 
 
 if __name__ == "__main__":

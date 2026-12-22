@@ -486,6 +486,21 @@ def pick_domains(conn, count):
 
 def cmd_run(args):
     conn = open_db(args.db)
+    asked = []
+    try:
+        return test_run(args, conn, asked)
+    except KeyboardInterrupt:
+        conn.rollback()
+        conn.executemany("UPDATE domains SET used_at = ? WHERE id = ?",
+                         [(now_iso(), number) for number in asked])
+        conn.commit()
+        print("Stopped by Ctrl+C. Names already asked, and recorded as used: %d. "
+              "This run does not count." % len(asked), file=sys.stderr)
+        return 130
+
+
+def test_run(args, conn, asked):
+    """One test run. The ids of the names asked are added to ASKED as it goes."""
     total = conn.execute("SELECT COUNT(*) AS n FROM domains").fetchone()["n"]
     if not total:
         print("Corpus is empty. Run '%s init' first." % sys.argv[0], file=sys.stderr)
@@ -563,7 +578,9 @@ def cmd_run(args):
     slow = resolved = truncated = 0
     failed_controls = failed
     dead = []
+    books = []
     for row in rows:
+        asked.append(row["id"])
         r = query_with_retry(row["name"], server, args.timeout, args.retries)
         flag = "  [AD]" if r["ad"] else ""
         mark_used = True
@@ -597,17 +614,16 @@ def cmd_run(args):
             notes.append("%s -> %s" % (row["name"], r["status"]))
             mark_used = False
 
-        if mark_used:
-            conn.execute("UPDATE domains SET used_at = ?, last_rcode = ? WHERE id = ?",
-                         (now_iso(), r["status"], row["id"]))
-        else:
-            conn.execute("UPDATE domains SET last_rcode = ? WHERE id = ?",
-                         (r["status"], row["id"]))
+        # Written after the last answer: the database is not kept locked while
+        # this waits for one.
+        books.append((now_iso() if mark_used else None, r["status"], row["id"]))
 
         tries = "" if r["attempts"] == 1 else "  (x%d)" % r["attempts"]
         print("  %-38s %-9s %7.1f ms  %s%s%s"
               % (row["name"][:38], r["status"], r["ms"], verdict, flag, tries))
 
+    conn.executemany("UPDATE domains SET used_at = COALESCE(?, used_at), "
+                     "last_rcode = ? WHERE id = ?", books)
     passed += resolved
     failed_names = failed - failed_controls
     all_dead = bool(rows) and len(dead) == len(rows)
@@ -744,6 +760,9 @@ def main():
             "stats": cmd_stats,
             "reset": cmd_reset,
         }[args.command](args)
+    except KeyboardInterrupt:
+        print("Stopped by Ctrl+C.", file=sys.stderr)
+        return 130
     except sqlite3.Error as exc:
         print("Cannot use the database '%s': %s" % (args.db, exc), file=sys.stderr)
         return 1
