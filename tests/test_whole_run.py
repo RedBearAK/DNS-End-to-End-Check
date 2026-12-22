@@ -114,6 +114,8 @@ class Runs(RunCase):
         self.assertIn("FAILURES:", done.stdout)
         self.assertIn("-> no answer after 2 attempts", done.stdout)
         self.assertEqual(len(self.server.asked), 2 + 3 * 2)
+        # A name that timed out may not have been looked up: it stays unused.
+        self.assertIn("available   : 5", self.command("stats").stdout)
 
     def test_resolver_that_fails_every_lookup(self):
         done = self.run_against(lambda packet, number: reply_to(packet, SERVFAIL))
@@ -815,6 +817,17 @@ class NamesUsedWhateverHappens(StopCase):
                 self.assertEqual((done.returncode, done.stderr), (1, b""))
         os.close(writer)
         self.assertEqual(self.used(), set(SITES))
+
+    def test_reader_gone_once_the_run_is_recorded(self):
+        """The run stays as it was recorded, with its failed name unused."""
+        def answer(packet, number):
+            if question_name(packet) == "plain-shop.example":
+                return reply_to(packet, SERVFAIL)
+            return healthy(packet)
+        done = self.act_during_the_commit(answer, lambda process: process.stdout.close())
+        self.assertEqual(done, (1, ""))
+        self.assertEqual(self.used(), set(SITES) - {"plain-shop.example"})
+        self.assertIn("test runs     : 1", self.command("stats").stdout)
 
     def test_database_error_at_the_end(self):
         with closing(sqlite3.connect(self.database)) as connection:
