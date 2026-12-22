@@ -211,6 +211,21 @@ class UnusableResolverValues(ScriptCase):
         self.assertIn("Looking up the resolver's own address, 'router.lan.example', "
                       "through this computer's normal DNS", out.getvalue())
 
+    def test_dot_at_the_end(self):
+        """It belongs to a complete host name, and to nothing else."""
+        program = self.load()
+        for name in ("router.lan.example.", "gateway."):
+            with self.subTest(name=name), \
+                    mock.patch.object(program.socket, "getaddrinfo", return_value=[
+                        (socket.AF_INET, 2, 17, "", ("192.0.2.5", 9))]) as lookup, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(program.find_resolver(name).address, ("192.0.2.5", 9))
+                self.assertEqual(lookup.call_args[0][0], name)
+        for value in (".", "..", "router.lan..", "192.0.2.1.", "2001:db8::1.", ".router",
+                      " 192.0.2.1", "192.0.2.1/24", "192.0.2.1,192.0.2.2"):
+            with self.subTest(value=value):
+                self.assertIn("it is not an IP address", self.assertRefusedValue(value))
+
     def test_host_name_that_is_not_found(self):
         program = self.load()
         with mock.patch.object(program.socket, "getaddrinfo",

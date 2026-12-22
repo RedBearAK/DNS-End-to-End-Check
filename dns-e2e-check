@@ -259,7 +259,8 @@ def find_resolver(text):
     except ValueError:
         address = None
     if address is None:
-        labels = text.split(".")
+        # The dot at the end of a complete name is allowed.
+        labels = (text[:-1] if text.endswith(".") else text).split(".")
         if labels[-1].isdigit() or not all(
                 re.match(r"[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?\Z", label)
                 for label in labels):
