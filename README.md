@@ -83,7 +83,7 @@ Then the names from the collection:
 | `SLOW (resolved …)` | Nothing on the first try in the time allowed, an answer on a later one. Not a failure |
 | `truncated, not judged` | An answer too big for one network packet, which arrived cut short. It counts neither as passed nor as failed |
 | `NO ANSWER` | Nothing, even after trying again |
-| `RESOLVER PROBLEM` | An error such as `SERVFAIL` or `REFUSED`, or an answer that cannot be read (`MALFORMED`). The cause can be the resolver, something behind it, or the domain itself |
+| `ERROR ANSWER` | An error such as `SERVFAIL` or `REFUSED`, or an answer that cannot be read (`MALFORMED`). The cause can be the resolver, something behind it (its upstream), or the domain's own servers |
 
 `[AD]` means the resolver says it checked the answer with DNSSEC, a system of signatures. Many domains are not signed, so its absence is normal. The time is how long the answer took: tens to hundreds of milliseconds are usual for a name nobody has asked for lately, and a few milliseconds suggest that the answer came out of a cache.
 

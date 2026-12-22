@@ -97,7 +97,7 @@ from http.client import HTTPException
 from io import BytesIO
 from urllib.request import Request, urlopen
 
-VERSION = "20261221.2"
+VERSION = "20261221.3"
 
 TRANCO_URL = "https://tranco-list.eu/top-1m.csv.zip"
 RESOLV_CONF = "/etc/resolv.conf"
@@ -769,7 +769,7 @@ def test_run(args, conn, asked):
         elif r["rcode"] == 0:
             verdict, resolved = "NODATA (no A record)", resolved + 1
         else:
-            verdict, failed = "RESOLVER PROBLEM", failed + 1
+            verdict, failed = "ERROR ANSWER", failed + 1
             notes.append("'%s' -> %s" % (row["name"], r["status"]))
             mark_used = False
 

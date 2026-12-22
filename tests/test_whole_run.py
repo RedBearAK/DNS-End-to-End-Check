@@ -102,7 +102,7 @@ class Runs(RunCase):
         self.assertEqual(self.line(done, "[control] full chain"),
                          "[control] full chain SERVFAIL N ms UNEXPECTED")
         self.assertEqual(self.line(done, "plain-shop"),
-                         "plain-shop.example SERVFAIL N ms RESOLVER PROBLEM")
+                         "plain-shop.example SERVFAIL N ms ERROR ANSWER")
         self.assertEqual(self.line(done, "passed"), "passed 0 failed 7 retired 0")
         self.assertIn("  - chain control returned SERVFAIL", done.stdout.splitlines())
         self.assertIn("available   : 5", self.command("stats").stdout)
@@ -157,9 +157,9 @@ class RetryAfterATimeout(RunCase):
         done = self.run_against(answer, "--timeout", "0.5")
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertEqual(self.line(done, "plain-shop"),
-                         "plain-shop.example MALFORMED N ms RESOLVER PROBLEM (x2)")
+                         "plain-shop.example MALFORMED N ms ERROR ANSWER (x2)")
         self.assertEqual(self.line(done, "mail-only"),
-                         "mail-only.example SERVFAIL N ms RESOLVER PROBLEM (x2)")
+                         "mail-only.example SERVFAIL N ms ERROR ANSWER (x2)")
         self.assertIn("SLOW", self.line(done, "last-one"))
         self.assertEqual(self.line(done, "passed"),
                          "passed 5 failed 2 retired 0 slow 1")
