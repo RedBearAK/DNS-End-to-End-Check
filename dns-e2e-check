@@ -504,7 +504,7 @@ def cmd_init(args):
         print("Corpus already holds %d domains. Use --force to rebuild." % existing)
         return 1
 
-    print("Downloading Tranco list from %s (gives up when nothing arrives for "
+    print("Downloading Tranco list from '%s' (gives up when nothing arrives for "
           "%d s) ..." % (TRANCO_URL, DOWNLOAD_SILENCE), file=sys.stderr, flush=True)
     try:
         blob, list_date = download(TRANCO_URL)
@@ -585,13 +585,13 @@ def test_run(args, conn, asked):
     if resolver is None:
         found = system_resolvers()
         if not found:
-            print("No nameserver found in %s. Use --resolver." % RESOLV_CONF,
+            print("No nameserver found in '%s'. Use --resolver." % RESOLV_CONF,
                   file=sys.stderr)
             return 1
         resolver, source = found[0], RESOLV_CONF
         if len(found) > 1:
-            print("Note: %s lists %d nameservers (%s); testing the first."
-                  % (RESOLV_CONF, len(found), ", ".join(found)))
+            print("Note: '%s' lists %d nameservers (%s); testing the first."
+                  % (RESOLV_CONF, len(found), ", ".join("'%s'" % one for one in found)))
 
     try:
         server = find_resolver(resolver)
@@ -600,7 +600,7 @@ def test_run(args, conn, asked):
               % (resolver, source, exc), file=sys.stderr)
         return 2 if args.resolver is not None else 1
 
-    print("Resolver under test: %s   (from %s)" % (resolver, source))
+    print("Resolver under test: '%s'   (from '%s')" % (resolver, source))
     warn = resolver_note(server)
     if warn:
         print("WARNING: %s" % warn)
@@ -650,7 +650,7 @@ def test_run(args, conn, asked):
         if r["status"] == "TIMEOUT":
             # Timed out on every attempt — genuinely unreachable.
             verdict, failed = "NO ANSWER", failed + 1
-            notes.append("%s -> no answer after %d attempts (%.0fs each)"
+            notes.append("'%s' -> no answer after %d attempts (%gs each)"
                          % (row["name"], r["attempts"], args.timeout))
             mark_used = False
         elif r["status"] == "TRUNCATED":
@@ -673,7 +673,7 @@ def test_run(args, conn, asked):
             verdict, resolved = "NODATA (no A record)", resolved + 1
         else:
             verdict, failed = "RESOLVER PROBLEM", failed + 1
-            notes.append("%s -> %s" % (row["name"], r["status"]))
+            notes.append("'%s' -> %s" % (row["name"], r["status"]))
             mark_used = False
 
         # Written after the last answer: the database is not kept locked while
@@ -721,7 +721,7 @@ def test_run(args, conn, asked):
               "TCP, so such a name counts neither as passed nor as failed.")
     if slow and not failed:
         print("\nSlow answers are not failures: the resolution completed, it just\n"
-              "took longer than --timeout %.0fs. Expected on high-latency links\n"
+              "took longer than --timeout %gs. Expected on high-latency links\n"
               "(DoT handshake + DNSSEC + distant authoritative servers)."
               % args.timeout)
     if failed:
@@ -753,7 +753,7 @@ def cmd_stats(args):
     dated = conn.execute("SELECT value FROM meta WHERE key='list_date'").fetchone()
     runs = q("SELECT COUNT(*) FROM runs")
 
-    print("corpus file   : %s" % args.db)
+    print("corpus file   : '%s'" % args.db)
     print("built         : %s" % (built[0] if built else "unknown"))
     print("list dated    : %s" % (dated[0] if dated and dated[0] else "unknown"))
     print("total domains : %d" % total)

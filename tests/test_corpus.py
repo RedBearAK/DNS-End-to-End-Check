@@ -162,7 +162,7 @@ class Books(CorpusCase):
         self.mark()
         done = self.command("stats", "--count", "2")
         self.assertEqual(done.returncode, 0, done.stderr)
-        for line in ("corpus file   : %s" % self.database,
+        for line in ("corpus file   : '%s'" % self.database,
                      "total domains : 9", "  available   : 5", "  used        : 3",
                      "  retired     : 1  (11.11% dead)", "test runs     : 1",
                      "At 2 domains/run that is 2 more runs before recycling.",

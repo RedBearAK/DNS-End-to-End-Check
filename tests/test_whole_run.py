@@ -428,6 +428,35 @@ class RangesInMessages(RunCase):
                               done.stderr)
 
 
+class QuotedValues(RunCase):
+
+    def test_run(self):
+        self.write("resolv.conf", "nameserver 127.0.0.1\nnameserver 192.0.2.201\n")
+        server = self.resolver(lambda packet, number: reply_to(packet, SERVFAIL)
+                               if question_name(packet) == "mail-only.example"
+                               else healthy(packet))
+        done = self.command("run", port=server.port)
+        self.assertIn("Resolver under test: '127.0.0.1'   (from '%s')"
+                      % self.resolv_conf, done.stdout.splitlines())
+        self.assertIn("Note: '%s' lists 2 nameservers ('127.0.0.1', '192.0.2.201'); "
+                      "testing the first." % self.resolv_conf, done.stdout.splitlines())
+        self.assertIn("  - 'mail-only.example' -> SERVFAIL", done.stdout.splitlines())
+
+    def test_no_answer(self):
+        done = self.run_against(lambda packet, number: None, "--timeout", "0.3",
+                                "--count", "1", "--retries", "0")
+        self.assertIn("  - '%s' -> no answer after 1 attempts (0.3s each)"
+                      % self.server.asked[2], done.stdout.splitlines())
+
+    def test_other_commands(self):
+        self.assertIn("corpus file   : '%s'" % self.database,
+                      self.command("stats").stdout.splitlines())
+        self.assertIn("Downloading Tranco list from 'file://%s' (" % self.list_file,
+                      self.command("init", "--force").stderr)
+        self.assertIn("No nameserver found in '%s'." % self.resolv_conf,
+                      self.command("run").stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -72,16 +72,16 @@ class ChoosingTheResolver(RunWithResolvConf):
         done = self.run_with("nameserver 127.0.0.1\nnameserver 192.0.2.200\n"
                              "nameserver 127.0.0.9\n")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("lists 3 nameservers (127.0.0.1, 192.0.2.200, 127.0.0.9); "
+        self.assertIn("lists 3 nameservers ('127.0.0.1', '192.0.2.200', '127.0.0.9'); "
                       "testing the first.", done.stdout)
-        self.assertIn("Resolver under test: 127.0.0.1   (from %s)" % self.resolv_conf,
+        self.assertIn("Resolver under test: '127.0.0.1'   (from '%s')" % self.resolv_conf,
                       done.stdout)
         self.assertIn("WARNING: local stub", done.stdout)
 
     def test_option_wins_over_the_file(self):
         done = self.run_with("nameserver 192.0.2.200\n", "--resolver", "127.0.0.1")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("Resolver under test: 127.0.0.1   (from --resolver)", done.stdout)
+        self.assertIn("Resolver under test: '127.0.0.1'   (from '--resolver')", done.stdout)
         self.assertNotIn("192.0.2.200", done.stdout)
 
     def test_no_nameserver_to_be_found(self):
@@ -123,7 +123,7 @@ class ResolverOfVersionSix(RunWithResolvConf):
     def test_first_of_several_is_tested_and_the_others_named(self):
         done = self.run_with("nameserver ::1\nnameserver 192.0.2.200\n")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("Resolver under test: ::1 ", done.stdout)
+        self.assertIn("Resolver under test: '::1' ", done.stdout)
         self.assertIn("passed 4   failed 0   retired 0", done.stdout)
 
     def test_option_wins_over_the_file(self):
