@@ -49,6 +49,9 @@ Design notes
   anyway, so it would show nothing about that one. The rcode is what a run
   goes by:
       NOERROR + address -> the name resolved.
+                           Except when every address is 0.0.0.0 or 127.x.x.x,
+                           which is how blocking resolvers answer: BLOCKED?,
+                           counted by itself and left out of the judgement.
       NOERROR without   -> NODATA: the name exists, but only as an alias, with
                            other records, or with none. Counts as resolved.
       NXDOMAIN          -> said not to exist. Retire it, but only when another
@@ -213,11 +216,11 @@ def skip_name(data, pos):
 def read_answers(data, pos, count):
     """Walk the COUNT answer records of message DATA from POS on.
 
-    Returns how many are addresses (type A, class IN) and, when none is, what
-    came instead: "", "alias only" or "other records only". ValueError when the
-    records cannot be read.
+    Returns the addresses among them (type A, class IN) and, when there is none,
+    what came instead: "", "alias only" or "other records only". ValueError when
+    the records cannot be read.
     """
-    addresses, kinds = 0, set()
+    addresses, kinds = [], set()
     try:
         for _ in range(count):
             pos = skip_name(data, pos)
@@ -226,13 +229,14 @@ def read_answers(data, pos, count):
             pos += 10 + size
             if pos > len(data) or (kind == (1, 1) and size != 4):
                 raise ValueError("a record does not fit")
-            addresses += kind == (1, 1)
+            if kind == (1, 1):
+                addresses.append(socket.inet_ntoa(data[pos - 4:pos]))
             kinds.add(kind)
     except (IndexError, struct.error):
         raise ValueError("a record is cut short")
     if addresses or not kinds:
         return addresses, ""
-    return 0, "alias only" if kinds == {(5, 1)} else "other records only"
+    return [], "alias only" if kinds == {(5, 1)} else "other records only"
 
 
 # The resolver under test: as it was given, its address family, and its
@@ -311,11 +315,14 @@ class WaitNote:
         self.due = time.monotonic() + NOTE_EVERY
 
 
-def outcome(status, ms, rcode=None, answers=0, ad=False, problem=None, instead=""):
-    """The result of a query. ANSWERS counts addresses; INSTEAD says what came
-    when there was none. PROBLEM is set when it did not get an answer for a
-    reason of its own, in words for the list of failures."""
-    return {"status": status, "ms": ms, "rcode": rcode, "answers": answers,
+def outcome(status, ms, rcode=None, addresses=(), ad=False, problem=None, instead=""):
+    """The result of a query. ANSWERS counts the addresses; INSTEAD says what came
+    when there was none. STAND_IN is the first one when none of them can be that of
+    a site elsewhere. PROBLEM is set when it did not get an answer for a reason of
+    its own, in words for the list of failures."""
+    unreal = [one for one in addresses if one == "0.0.0.0" or one.startswith("127.")]
+    return {"status": status, "ms": ms, "rcode": rcode, "answers": len(addresses),
+            "stand_in": unreal[0] if unreal and len(unreal) == len(addresses) else "",
             "ad": ad, "problem": problem, "instead": instead}
 
 
@@ -374,7 +381,7 @@ def dns_query(name, server, timeout=5.0, qtype=1, note=None):
     if rflags & 0x0200 and rcode in (0, 3):
         # TC flag: the answer did not fit, so what is missing is not known.
         return outcome("TRUNCATED", elapsed)
-    addresses, instead = 0, ""
+    addresses, instead = [], ""
     if ancount and not rflags & 0x0200:
         try:
             addresses, instead = read_answers(data, len(packet), ancount)
@@ -980,7 +987,7 @@ def test_run(args, conn):
 
     # --- corpus domains
     rows = pick_domains(conn, args.count)
-    slow = resolved = truncated = 0
+    slow = resolved = truncated = blocked = 0
     unexplained = False
     failed_controls = failed
     dead = []       # said not to exist, and not retired
@@ -1007,6 +1014,10 @@ def test_run(args, conn):
             # Believed only when another name resolves, before or after it.
             verdict = "does not exist"
             dead.append(row["name"])
+        elif r["rcode"] == 0 and r["stand_in"]:
+            # Neither passed nor failed, and no sign that other names are found.
+            verdict, blocked = "BLOCKED? %s" % r["stand_in"], blocked + 1
+            slow += bool(r["first_timeout"])
         elif r["first_timeout"] and r["rcode"] == 0 and r["answers"]:
             # Recovered on retry. If the retry was fast the resolver had already
             # cached it, so the chain worked — we were just impatient.
@@ -1046,7 +1057,7 @@ def test_run(args, conn):
         notes.append('the resolver answered "does not exist" for every real name '
                      "asked (%d of %d), so it is probably answering that to "
                      "everything; no name was retired" % (len(dead), len(rows)))
-    elif rows and not resolved and not failed_names:
+    elif len(rows) > blocked and not resolved and not failed_names:
         failed += 1
         notes.append("%s asked, and none could be shown to resolve"
                      % counted(len(rows), "real name"))
@@ -1059,9 +1070,10 @@ def test_run(args, conn):
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 (now_iso(), resolver, passed, failed, retired,
                  "; ".join(notes) if notes else None))
-        print("passed %d   failed %d   retired %d%s%s"
+        print("passed %d   failed %d   retired %d%s%s%s"
               % (passed, failed, retired, ("   slow %d" % slow) if slow else "",
-                 ("   truncated %d" % truncated) if truncated else ""), flush=True)
+                 ("   truncated %d" % truncated) if truncated else "",
+                 ("   blocked?: %d" % blocked) if blocked else ""), flush=True)
     if truncated:
         print("\nTruncated: the resolver did answer, but the answer was too big for one\n"
               "UDP packet and arrived cut short. This tool does not ask again over\n"

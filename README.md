@@ -79,7 +79,8 @@ Then the names from the collection:
 |---|---|
 | `OK` | An address for the name |
 | `NODATA (…)` | The name exists, but no IPv4 address came with the answer: none at all (`no A record`), only a pointer to another name (`alias only, no address`), or only records of other kinds. Not a failure |
-| `does not exist` | The resolver says there is no such name. Domains do expire, so one now and then is normal. The name is retired (never used again) and does not count as a failure, as long as another name in the same run was found, before it or after it |
+| `does not exist` | The resolver says there is no such name. Domains do expire, so one now and then is normal. The name is retired (never used again) and does not count as a failure, as long as another name in the same run was found, before it or after it (a `BLOCKED?` name does not count as found) |
+| `BLOCKED? 0.0.0.0` | An address that no website elsewhere can have: `0.0.0.0`, or one that starts with `127.`. It counts neither as passed nor as failed |
 | `SLOW (resolved …)` | Nothing on the first try in the time allowed, an answer on a later one. Not a failure |
 | `truncated, not judged` | An answer too big for one network packet, which arrived cut short. It counts neither as passed nor as failed |
 | `NO ANSWER` | Nothing, even after trying again |
@@ -89,6 +90,8 @@ Then the names from the collection:
 | `the wait was cut off` | The question was sent, and then the system reported a network error instead of an answer (`CUT OFF`) |
 
 `[AD]` means the resolver says it checked the answer with DNSSEC, a system of signatures. Many domains are not signed, so its absence is normal. The time is how long the answer took: tens to hundreds of milliseconds are usual for a name nobody has asked for lately, and a few milliseconds suggest that the answer came out of a cache.
+
+Resolvers that block advertising or harmful sites often answer with such a stand-in address, which is what `BLOCKED?` is about. The question mark is there because the owner of a name can also have set that address. Such names are counted by themselves at the end of the last line (`blocked?: 1`), and they are not retired.
 
 A name that is too long for its column is cut, and ends in `...`.
 
@@ -212,7 +215,7 @@ The authors of the list ask that their publication be cited:
 - **Your router may answer in place of the resolver you name.** Some routers redirect all DNS traffic to themselves. `--resolver 9.9.9.9` is then answered by the router, and nothing in the answer shows it.
 - **UDP only.** It does not ask over TCP, TLS or HTTPS, though the resolver may use those itself for its own questions. An answer that is too big for one UDP packet is reported as truncated and not asked for again over TCP.
 - **It asks for IPv4 addresses only.** The resolver itself may have an IPv4 or an IPv6 address, but the names are not asked for their IPv6 addresses.
-- **Blocked names can look fine.** An ad-blocking resolver that answers with a stand-in address such as `0.0.0.0` gets an `OK` for that name.
+- **Blocked names can look fine.** A resolver that answers with `0.0.0.0` or an address starting with `127.` gets a `BLOCKED?` for that name. One that answers with the address of a page of its own gets an `OK`.
 - **Blocked names can look gone.** Some filtering resolvers answer "does not exist" for a name they block. It then looks like an expired one, and is retired from the collection when another name in the same run resolved.
 - **A browser can go its own way.** Some browsers send their questions to a DNS service of their own, whatever your resolver does.
 

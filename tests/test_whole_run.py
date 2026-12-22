@@ -1140,6 +1140,76 @@ class OutputThatIsClosed(RunCase):
                 self.assertEqual(done.returncode, 0)
 
 
+class BlockedNames(StopCase):
+    """Names answered with an address that no site elsewhere can have."""
+
+    def answers(self, table, others=NOERROR):
+        """ADDRESSES for the names in TABLE; the other names exist, or do not."""
+        def answer(packet, number):
+            name = question_name(packet)
+            if name in table:
+                return reply_to(packet, records=[address_record(one) for one in table[name]])
+            return healthy(packet) if others == NOERROR else reply_to(packet, others)
+        return answer
+
+    def test_shown_with_the_address_and_counted_apart(self):
+        done = self.run_against(self.answers({
+            "plain-shop.example": ["0.0.0.0"], "last-one.co.example": ["127.0.0.1"],
+            "aliased.example.org": ["127.200.3.4", "0.0.0.0"],
+            "two-addresses.example.net": ["0.0.0.0", "192.0.2.14"],
+            "mail-only.example": ["128.0.0.1"]}))
+        self.assertEqual(done.returncode, 0, done.stdout)
+        for name, verdict in (("plain-shop.example", "BLOCKED? 0.0.0.0"),
+                              ("last-one.co.example", "BLOCKED? 127.0.0.1"),
+                              ("aliased.example.org", "BLOCKED? 127.200.3.4"),
+                              ("two-addresses.example.net", "OK"),
+                              ("mail-only.example", "OK")):
+            self.assertEqual(self.line(done, name), "%s NOERROR N ms %s" % (name, verdict))
+        self.assertEqual(self.line(done, "passed"),
+                         "passed 4 failed 0 retired 0 blocked?: 3")
+        self.assertEqual(self.used(), set(SITES))
+        self.assertEqual(self.names_where("retired = 1"), set())
+
+    def test_every_name_blocked_is_no_failure(self):
+        done = self.run_against(self.answers({name: ["0.0.0.0"] for name in SITES}))
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(self.line(done, "passed"),
+                         "passed 2 failed 0 retired 0 blocked?: 5")
+        self.assertNotIn("FAILURES", done.stdout)
+
+    def test_the_other_names_are_judged_as_without_it(self):
+        """It neither shows that names are found nor hides that none is."""
+        blocked = {"plain-shop.example": ["0.0.0.0"]}
+        done = self.run_against(self.answers(blocked, NXDOMAIN))
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertEqual(self.line(done, "passed"),
+                         "passed 2 failed 1 retired 0 blocked?: 1")
+        self.assertIn("Not retired: 4 names", done.stdout)
+        self.assertEqual(self.names_where("retired = 1"), set())
+        self.assertEqual(self.command("reset").returncode, 0)
+        blocked["mail-only.example"] = ["203.0.113.8"]
+        done = self.run_against(self.answers(blocked, NXDOMAIN))
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(self.line(done, "passed"),
+                         "passed 3 failed 0 retired 3 blocked?: 1")
+        self.assertEqual(self.names_where("retired = 1"), set(SITES) - set(blocked))
+
+    def test_on_the_second_try(self):
+        first = set()
+
+        def answer(packet, number):
+            name = question_name(packet)
+            if name == "plain-shop.example" and name not in first:
+                first.add(name)
+                return None
+            return self.answers({"plain-shop.example": ["0.0.0.0"]})(packet, number)
+        done = self.run_against(answer, "--timeout", "0.5")
+        self.assertEqual(self.line(done, "plain-shop"),
+                         "plain-shop.example NOERROR N ms BLOCKED? 0.0.0.0 (x2)")
+        self.assertEqual(self.line(done, "passed"),
+                         "passed 6 failed 0 retired 0 slow 1 blocked?: 1")
+
+
 if __name__ == "__main__":
     unittest.main()
 
