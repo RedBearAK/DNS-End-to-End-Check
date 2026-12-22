@@ -851,6 +851,18 @@ class FileOfTheOptionMissing(CorpusCase):
         return self.command("run", "--db", name)
 
 
+class CommandForANewCorpus(CorpusCase):
+
+    def test_it_is_for_the_same_database(self):
+        self.few_names(3)
+        self.query("UPDATE domains SET retired = 1")
+        os.rename(self.database, self.path("mine.db"))
+        done = self.command("run", "--db", "./mine.db")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("Run '%s init --force --db ./mine.db' to build a new corpus."
+                      % self.path("dns-e2e-check"), done.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
 

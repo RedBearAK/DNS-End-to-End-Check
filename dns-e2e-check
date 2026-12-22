@@ -923,8 +923,9 @@ def test_run(args, conn):
     if args.count and not conn.execute(
             "SELECT 1 FROM domains WHERE retired = 0 LIMIT 1").fetchone():
         print("No names left to ask for: %s in the corpus, all retired. "
-              "Run '%s init --force' to build a new corpus."
-              % (counted(count_names(conn), "name"), sys.argv[0]), file=sys.stderr)
+              "Run '%s' to build a new corpus."
+              % (counted(count_names(conn), "name"),
+                 own_command(args.db, "init", "--force")), file=sys.stderr)
         return 1
 
     resolver, source = args.resolver, "--resolver"
