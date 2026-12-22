@@ -94,14 +94,18 @@ class ValidAnswers(AnswerCase):
             packet, records=[address_record("203.0.113.5")]))
         self.assertIs(plain["ad"], False)
 
-    def test_truncated_flag_keeps_the_code_and_the_count(self):
+    def test_truncated_flag(self):
         whole = address_record("192.0.2.31")
         for sent in ([whole], [whole, address_record("192.0.2.32")[:9]], []):
             with self.subTest(records=len(sent)):
                 result = self.ask(lambda packet, sent=sent: reply_to(
                     packet, records=sent, flags=CUT_SHORT))
-                self.assertEqual((result["status"], result["answers"]),
-                                 ("NOERROR", len(sent)))
+                self.assertEqual((result["status"], result["rcode"], result["answers"]),
+                                 ("TRUNCATED", None, 0))
+
+    def test_truncated_flag_does_not_hide_an_error(self):
+        result = self.ask(lambda packet: reply_to(packet, SERVFAIL, flags=CUT_SHORT))
+        self.assertEqual((result["status"], result["rcode"]), ("SERVFAIL", 2))
 
 
 class DatagramsThatAreNoAnswer(AnswerCase):

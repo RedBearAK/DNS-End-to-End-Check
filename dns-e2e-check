@@ -50,6 +50,8 @@ Design notes
                            nothing, and the run is a failure.
       SERVFAIL/timeout  -> resolver problem. So is MALFORMED, an answer
                            whose records cannot be read.
+      TRUNCATED         -> the answer was too big for one UDP packet. Neither
+                           passed nor failed; there is no second try over TCP.
 
 Usage
 -----
@@ -272,7 +274,10 @@ def dns_query(name, server, timeout=5.0, qtype=1):
 
     _, rflags, _, ancount, _, _ = struct.unpack(">HHHHHH", data[:12])
     rcode = rflags & 0x000F
-    # An answer cut short on purpose (TC flag) may end inside a record.
+    if rflags & 0x0200 and rcode in (0, 3):
+        # TC flag: the answer did not fit, so what is missing is not known.
+        return {"status": "TRUNCATED", "rcode": None, "answers": 0,
+                "ad": False, "ms": elapsed}
     if ancount and not rflags & 0x0200 and not answers_readable(
             data, len(packet), ancount):
         return {"status": "MALFORMED", "rcode": None, "answers": 0,
@@ -523,7 +528,7 @@ def cmd_run(args):
     print("-" * 68)
 
     # --- corpus domains
-    slow = resolved = 0
+    slow = resolved = truncated = 0
     failed_controls = failed
     dead = []
     for row in rows:
@@ -537,6 +542,8 @@ def cmd_run(args):
             notes.append("%s -> no answer after %d attempts (%.0fs each)"
                          % (row["name"], r["attempts"], args.timeout))
             mark_used = False
+        elif r["status"] == "TRUNCATED":
+            verdict, truncated = "truncated, not judged", truncated + 1
         elif r["rcode"] == 3:
             # Believed only when another name resolves; decided after the loop.
             verdict = "does not exist"
@@ -570,6 +577,7 @@ def cmd_run(args):
               % (row["name"][:38], r["status"], r["ms"], verdict, flag, tries))
 
     passed += resolved
+    failed_names = failed - failed_controls
     all_dead = bool(rows) and len(dead) == len(rows)
     if resolved:
         # The chain worked, so these domains are gone. Not a failure.
@@ -581,6 +589,10 @@ def cmd_run(args):
         notes.append('the resolver answered "does not exist" for every real name '
                      "asked (%d of %d), so it is probably answering that to "
                      "everything; no name was retired" % (len(dead), len(rows)))
+    elif rows and not failed_names:
+        failed += 1
+        notes.append("none of the %d real names asked could be shown to resolve"
+                     % len(rows))
 
     conn.execute(
         "INSERT INTO runs (started_at, resolver, passed, failed, retired, notes) "
@@ -590,8 +602,13 @@ def cmd_run(args):
     conn.commit()
 
     print("=" * 68)
-    print("passed %d   failed %d   retired %d%s"
-          % (passed, failed, retired, ("   slow %d" % slow) if slow else ""))
+    print("passed %d   failed %d   retired %d%s%s"
+          % (passed, failed, retired, ("   slow %d" % slow) if slow else "",
+             ("   truncated %d" % truncated) if truncated else ""))
+    if truncated:
+        print("\nTruncated: the resolver did answer, but the answer was too big for one\n"
+              "UDP packet and arrived cut short. This tool does not ask again over\n"
+              "TCP, so such a name counts neither as passed nor as failed.")
     if slow and not failed:
         print("\nSlow answers are not failures: the resolution completed, it just\n"
               "took longer than --timeout %.0fs. Expected on high-latency links\n"
@@ -602,9 +619,9 @@ def cmd_run(args):
         for n in notes:
             print("  - %s" % n)
     if dead and not resolved and not all_dead:
-        print("\n%d names were not retired although the resolver says they do not\n"
-              "exist, because no other name resolved in this run." % len(dead))
-    if failed > failed_controls + all_dead:
+        print("\nNot retired: %d names the resolver says do not exist, because no other\n"
+              "name resolved in this run." % len(dead))
+    if failed_names:
         print("\nBefore assuming the resolver is broken, check whether every\n"
               "successful query in this run was also slow. If so, raise --timeout\n"
               "rather than chasing a fault — these domains may simply have distant\n"

@@ -241,7 +241,7 @@ class NamesThatDoNotExist(RunCase):
         self.assertEqual(done.returncode, 1)
         self.assertEqual(self.line(done, "passed"), "passed 2 failed 2 retired 0")
         self.assertNotIn("for every real name", done.stdout)
-        self.assertIn("3 names were not retired", done.stdout)
+        self.assertIn("Not retired: 3 names", done.stdout)
         self.assertRetired(0)
 
     def test_count_of_one(self):
@@ -263,6 +263,43 @@ class NamesThatDoNotExist(RunCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn("No names left to ask for", done.stderr)
         self.assertEqual(self.server.asked, [])
+
+
+class TruncatedAnswers(RunCase):
+
+    def cut_short(self, names, others=healthy):
+        def answer(packet, number):
+            if question_name(packet) in names:
+                return reply_to(packet, flags=0x8380)
+            return others(packet)
+        return self.run_against(answer)
+
+    def test_named_and_neither_passed_nor_failed(self):
+        done = self.cut_short(("plain-shop.example", "mail-only.example"))
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(self.line(done, "plain-shop"),
+                         "plain-shop.example TRUNCATED N ms truncated, not judged")
+        self.assertEqual(self.line(done, "passed"),
+                         "passed 5 failed 0 retired 0 truncated 2")
+        self.assertIn("the answer was too big for one\n", done.stdout)
+        self.assertNotIn("NODATA", done.stdout)
+        self.assertIn("available   : 0", self.command("stats").stdout)
+
+    def test_without_a_name_that_resolves_it_is_a_failure(self):
+        done = self.cut_short(tuple(SITES))
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(self.line(done, "passed"),
+                         "passed 2 failed 1 retired 0 truncated 5")
+        self.assertIn("  - none of the 5 real names asked could be shown to resolve",
+                      done.stdout.splitlines())
+
+    def test_dead_names_beside_truncated_ones_stay(self):
+        done = self.cut_short(("plain-shop.example",),
+                              lambda packet: reply_to(packet, NXDOMAIN))
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(self.line(done, "passed"),
+                         "passed 2 failed 1 retired 0 truncated 1")
+        self.assertIn("Not retired: 4 names", done.stdout)
 
 
 if __name__ == "__main__":
