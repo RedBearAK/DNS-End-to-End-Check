@@ -146,6 +146,39 @@ class WaitingEnds(AnswerCase):
         self.assertLess(time.monotonic() - started, 2)
 
 
+class AnswersToSomethingElse(AnswerCase):
+
+    def test_answer_to_another_question(self):
+        record = address_record("192.0.2.77")
+        for label, question in (
+                ("name", wire_name("other.example") + b"\x00\x01\x00\x01"),
+                ("type", wire_name(NAME) + b"\x00\x1c\x00\x01"),
+                ("class", wire_name(NAME) + b"\x00\x01\x00\x03"),
+                ("no question", b"")):
+            with self.subTest(label=label):
+                self.ask_ignored(lambda packet, question=question: reply_to(
+                    packet, records=[record], question=question))
+
+    def test_query_sent_back(self):
+        self.ask_ignored(lambda packet: packet)
+
+    def test_cut_inside_the_question(self):
+        for size in (12, 13, 30, 12 + len(wire_name(NAME)) + 3):
+            with self.subTest(size=size):
+                self.ask_ignored(lambda packet, size=size: reply_to(
+                    packet, records=[address_record("192.0.2.78")])[:size])
+
+    def test_name_in_other_case_is_the_same_question(self):
+        result = self.ask(lambda packet: reply_to(
+            packet, records=[address_record("192.0.2.79")],
+            question=wire_name(NAME.title()) + b"\x00\x01\x00\x01"))
+        self.assertEqual((result["status"], result["answers"]), ("NOERROR", 1))
+
+    def test_refusal_without_the_question_is_taken(self):
+        result = self.ask(lambda packet: reply_to(packet, REFUSED, question=b""))
+        self.assertEqual(result["status"], "REFUSED")
+
+
 # --- next group ---
 
 if __name__ == "__main__":

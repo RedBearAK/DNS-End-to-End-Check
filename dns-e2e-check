@@ -111,6 +111,23 @@ def encode_qname(name):
     return out + b"\x00"
 
 
+def is_reply_to(data, packet):
+    """Whether datagram DATA is a reply to the query PACKET.
+
+    It must carry the query's transaction id, be marked as a response, and
+    repeat the question. Only an error may leave the question out (some
+    servers send a bare header then); NOERROR and NXDOMAIN are statements
+    about a name, so they have to say which.
+    """
+    if len(data) < 12 or data[:2] != packet[:2] or not data[2] & 0x80:
+        return False
+    if data[4:6] == b"\x00\x00":
+        return data[3] & 0x0F not in (0, 3)
+    question = packet[12:]
+    return (data[4:6] == b"\x00\x01"
+            and data[12:12 + len(question)].lower() == question.lower())
+
+
 def dns_query(name, server, timeout=5.0, qtype=1):
     """Send a single A query over UDP. Returns a result dict.
 
@@ -134,7 +151,7 @@ def dns_query(name, server, timeout=5.0, qtype=1):
                 raise socket.timeout()
             sock.settimeout(left)
             data, _ = sock.recvfrom(4096)
-            if len(data) >= 12 and struct.unpack(">H", data[:2])[0] == txid:
+            if is_reply_to(data, packet):
                 break
         elapsed = (time.monotonic() - started) * 1000.0
     except socket.timeout:
