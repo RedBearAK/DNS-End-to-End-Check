@@ -842,13 +842,17 @@ class FileOfTheOptionMissing(CorpusCase):
     def test_database_without_names(self):
         self.few_names(2)
         self.query("DELETE FROM domains")
-        os.rename(self.database, self.path("x.db"))
-        for command in ("run", "stats"):
-            with self.subTest(command=command):
-                done = self.command(command, "--db", "./x.db")
-                self.assertEqual((done.returncode, done.stdout), (1, ""))
-                self.assertEqual(done.stderr, "Corpus is empty. Run '%s init --db ./x.db' "
-                                 "first.\n" % self.path("dns-e2e-check"))
+        previous = self.database
+        for name, shown in (("./x.db", "./x.db"), ("./my own.db", "'./my own.db'")):
+            os.rename(previous, self.path(name))
+            previous = self.path(name)
+            for command in ("run", "stats"):
+                with self.subTest(command=command, name=name):
+                    done = self.command(command, "--db", name)
+                    self.assertEqual((done.returncode, done.stdout), (1, ""))
+                    self.assertEqual(done.stderr, (
+                        "Corpus is empty. This command fills it:\n  %s init --db %s\n"
+                        % (self.path("dns-e2e-check"), shown)))
 
 
 class CommandForANewCorpus(CorpusCase):
@@ -856,11 +860,17 @@ class CommandForANewCorpus(CorpusCase):
     def test_it_is_for_the_same_database(self):
         self.few_names(3)
         self.query("UPDATE domains SET retired = 1")
-        os.rename(self.database, self.path("mine.db"))
-        done = self.command("run", "--db", "./mine.db")
-        self.assertEqual(done.returncode, 1)
-        self.assertIn("Run '%s init --force --db ./mine.db' to build a new corpus."
-                      % self.path("dns-e2e-check"), done.stderr)
+        previous = self.database
+        for name, shown in (("./mine.db", "./mine.db"), ("./it's.db", "'./it'\"'\"'s.db'")):
+            with self.subTest(name=name):
+                os.rename(previous, self.path(name))
+                previous = self.path(name)
+                done = self.command("run", "--db", name)
+                self.assertEqual((done.returncode, done.stdout), (1, ""))
+                self.assertEqual(done.stderr, (
+                    "No names left to ask for: 3 names in the corpus, all retired.\n"
+                    "This command builds a new corpus:\n  %s init --force --db %s\n"
+                    % (self.path("dns-e2e-check"), shown)))
 
 
 if __name__ == "__main__":

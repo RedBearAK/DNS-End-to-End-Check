@@ -592,7 +592,7 @@ def say_no_database(path):
 
 
 def say_empty(path):
-    print("Corpus is empty. Run '%s' first." % own_command(path, "init"),
+    print("Corpus is empty. This command fills it:\n  %s" % own_command(path, "init"),
           file=sys.stderr)
 
 
@@ -943,8 +943,8 @@ def test_run(args, conn):
     ends early has recorded every name with a line."""
     if args.count and not conn.execute(
             "SELECT 1 FROM domains WHERE retired = 0 LIMIT 1").fetchone():
-        print("No names left to ask for: %s in the corpus, all retired. "
-              "Run '%s' to build a new corpus."
+        print("No names left to ask for: %s in the corpus, all retired.\n"
+              "This command builds a new corpus:\n  %s"
               % (counted(count_names(conn), "name"),
                  own_command(args.db, "init", "--force")), file=sys.stderr)
         return 1

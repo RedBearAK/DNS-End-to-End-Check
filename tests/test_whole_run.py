@@ -577,7 +577,7 @@ class FirstRunWithoutNames(ScriptCase):
             with self.subTest(typed=typed):
                 code, shown = self.at_terminal(typed)
                 self.assertEqual(code, 1, shown)
-                self.assertIn("Corpus is empty. Run '", shown)
+                self.assertIn("Corpus is empty. This command fills it:\n  ", shown)
                 self.assertNotIn("Traceback", shown)
                 self.assertNotIn("Downloading", shown)
                 self.assertNothingMade()
@@ -603,7 +603,7 @@ class FirstRunWithoutNames(ScriptCase):
                 os.close(ours)
                 self.assertEqual(process.returncode, 1)
                 self.assertNotIn(b"Waiting for your answer", (out or b"") + err)
-                self.assertIn(b"Corpus is empty. Run '", err)
+                self.assertIn(b"Corpus is empty. This command fills it:\n  ", err)
                 self.assertNothingMade()
 
     def test_empty_database_is_asked_about_too(self):
