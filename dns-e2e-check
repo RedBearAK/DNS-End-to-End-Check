@@ -730,17 +730,24 @@ def cmd_reset(args):
 def whole_number(text):
     """An option's count, from 0 to the size of the corpus slice."""
     most = SLICE_END - SLICE_START + 1
-    if not 0 <= int(text) <= most:
-        raise argparse.ArgumentTypeError("'%s' is not from 0 to %d" % (text, most))
-    return int(text)
+    try:
+        if 0 <= int(text) <= most:
+            return int(text)
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("'%s' is not a whole number from 0 to %d"
+                                     % (text, most))
 
 
 def seconds(text):
     """An option's time: more than 0 and at most an hour."""
-    if not 0 < float(text) <= 3600:
-        raise argparse.ArgumentTypeError(
-            "'%s' is not more than 0 and at most 3600" % text)
-    return float(text)
+    try:
+        if 0 < float(text) <= 3600:
+            return float(text)
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError(
+        "'%s' is not a number of seconds above 0 and up to 3600" % text)
 
 
 def main():

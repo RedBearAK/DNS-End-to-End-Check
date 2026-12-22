@@ -412,6 +412,22 @@ class StoppedWithControlC(RunCase):
         self.assertEqual(err.getvalue(), "Stopped by Ctrl+C.\n")
 
 
+class RangesInMessages(RunCase):
+
+    def test_message_gives_the_allowed_range(self):
+        whole = "is not a whole number from 0 to 250000"
+        for option, value, allowed in (
+                ("--count", "-1", whole), ("--count", "250001", whole),
+                ("--count", "2.5", whole), ("--retries", "many", whole),
+                ("--timeout", "0", "is not a number of seconds above 0 and up to 3600"),
+                ("--timeout", "soon", "is not a number of seconds above 0 and up to 3600")):
+            with self.subTest(option=option, value=value):
+                done = self.command("run", option, value)
+                self.assertEqual(done.returncode, 2)
+                self.assertIn("argument %s: '%s' %s" % (option, value, allowed),
+                              done.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
 
