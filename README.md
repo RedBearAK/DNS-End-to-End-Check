@@ -107,7 +107,7 @@ When an answer takes longer than about 2 seconds, a line says what the tool is w
 
 With a resolver that does not answer at all, a run takes about two minutes, because each question is given 10 seconds and each name is tried twice. `--timeout 2` makes that shorter. You can stop a run at any time with Ctrl+C. Each name is recorded as soon as its result is known (as used, as gone, or, without a usable answer, as one to ask for again), before its line is printed and before the next name is asked for. So the names with a line in the output are recorded when a run is stopped. The name being waited for stays as it was and may come up again. The run itself is counted at its end, together with its `passed` line: stopped before that, it is not counted. The same holds when it is stopped by a signal that ends a program in the ordinary way (`SIGTERM`, or the `SIGHUP` of a closed terminal window). After an error, a kill that cannot be caught (`kill -9`) or a power loss, the names recorded until then stay recorded too.
 
-Before the first question, a run checks that it can write to its database, and stops with a message if it cannot.
+Before the first question, a run checks that it can write to its database, and stops with a message if it cannot. When another program holds the database, any command waits for it, for up to 5 seconds. After half a second a line says so and names the file. You can stop a run with Ctrl+C during that wait too.
 
 ## Why it picks unusual names
 

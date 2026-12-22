@@ -128,6 +128,12 @@ NOTE_EVERY = 5.0
 # A download is given up when nothing arrives for this many seconds.
 DOWNLOAD_SILENCE = 120
 
+# When another program holds the database: how long to wait for it at most, after
+# how long to say so, and the time between two looks, all in seconds.
+LOCK_LIMIT = 5.0
+LOCK_NOTE_AFTER = 0.5
+LOCK_LOOK_EVERY = 0.05
+
 # Corpus slice: second quarter of the top-1M list.
 SLICE_START = 250_001
 SLICE_END = 500_000
@@ -472,7 +478,7 @@ def random_label(n=32):
 # ---------------------------------------------------------------- database
 
 SCHEMA = """
-BEGIN;
+BEGIN EXCLUSIVE;
 CREATE TABLE IF NOT EXISTS domains (
     id       INTEGER PRIMARY KEY,
     name     TEXT NOT NULL UNIQUE,
@@ -538,6 +544,54 @@ def check_folder(database):
         raise sqlite3.OperationalError("nothing can be written in '%s'" % folder)
 
 
+class Database(sqlite3.Connection):
+    """A connection that waits by itself while another program holds the file.
+
+    SQLite would wait in silence, and deaf to Ctrl+C. Whatever changes the file
+    calls begin() first: after that no other program can hold up the change, up
+    to and including its commit.
+    """
+
+    path = ""
+
+    def patiently(self, step, *values):
+        """Return what STEP does with VALUES; a refused step has done nothing."""
+        started, said = time.monotonic(), False
+        while True:
+            try:
+                return step(*values)
+            except sqlite3.OperationalError as exc:
+                if str(exc) != "database is locked":
+                    raise
+            waited = time.monotonic() - started
+            if waited >= LOCK_LIMIT:
+                raise sqlite3.OperationalError(
+                    "another program still holds it after %g s" % LOCK_LIMIT)
+            if waited >= LOCK_NOTE_AFTER and not said:
+                print("  ... waiting for the database '%s', which another program holds: "
+                      "this ends when that program lets go of it, or after %g s"
+                      % (self.path, LOCK_LIMIT), file=sys.stderr, flush=True)
+                said = True
+            time.sleep(LOCK_LOOK_EVERY)
+
+    def execute(self, *values):
+        return self.patiently(super().execute, *values)
+
+    def executescript(self, *values):
+        return self.patiently(super().executescript, *values)
+
+    def begin(self):
+        """Start a change; no other program can read or write until its end."""
+        self.execute("BEGIN EXCLUSIVE")
+
+
+def connect(path):
+    conn = sqlite3.connect(path, timeout=0, factory=Database)
+    conn.path = path
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 def open_db(path):
     """Open the database at PATH; it is made when it is not there yet."""
     if path == DEFAULT_DB:
@@ -545,8 +599,7 @@ def open_db(path):
             make_folder(os.path.dirname(path))
         except OSError as exc:
             raise sqlite3.OperationalError("its folder cannot be made: %s" % exc)
-    conn = sqlite3.connect(path)
-    conn.row_factory = sqlite3.Row
+    conn = connect(path)
     conn.executescript(SCHEMA)
     return conn
 
@@ -559,8 +612,7 @@ def open_existing(path, empty_is_none=False):
     """
     if not os.path.exists(path):
         return None
-    conn = sqlite3.connect(path)
-    conn.row_factory = sqlite3.Row
+    conn = connect(path)
     ours = all(columns <= {row["name"] for row in
                            conn.execute("PRAGMA table_info(%s)" % table)}
                for table, columns in COLUMNS.items())
@@ -761,6 +813,7 @@ def cmd_init(args):
 
     random.shuffle(rows)
     conn = conn or open_db(args.db)
+    conn.begin()
     if args.force:
         conn.execute("DELETE FROM domains")
     conn.executemany(
@@ -794,6 +847,7 @@ def pick_domains(conn, count):
     if again:
         print("Corpus exhausted: recycling (all domains marked unused).",
               file=sys.stderr)
+        conn.begin()
         conn.execute("UPDATE domains SET used_at = NULL WHERE retired = 0")
         conn.commit()
     return rows + again
@@ -878,6 +932,7 @@ def signals_held():
 def check_writable(conn):
     """Raise the error that writing to the database would meet. Changes nothing."""
     try:
+        conn.begin()
         conn.execute("INSERT OR REPLACE INTO meta (key, value) "
                      "VALUES ('write check', NULL)")
     finally:
@@ -889,6 +944,7 @@ def record(conn, name, status, used, gone):
 
     It is one change: whatever stops it, the database has all of it or nothing.
     """
+    conn.begin()
     with conn:
         changed = conn.execute(
             "UPDATE domains SET used_at = COALESCE(?, used_at), last_rcode = ? "
@@ -1085,6 +1141,7 @@ def test_run(args, conn):
                      % counted(len(rows), "real name"))
 
     print("=" * 68, flush=True)
+    conn.begin()                # any wait is here, where Ctrl+C still works
     with signals_held():        # the run is counted and says so, or neither
         with conn:
             conn.execute(
@@ -1165,6 +1222,7 @@ def cmd_reset(args):
     if not conn:
         say_no_database(args.db)
         return 1
+    conn.begin()
     n = conn.execute("UPDATE domains SET used_at = NULL WHERE retired = 0").rowcount
     conn.commit()
     print("Marked %s unused (retired entries left alone)." % counted(n, "domain"))
