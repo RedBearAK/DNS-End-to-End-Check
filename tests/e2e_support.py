@@ -1,7 +1,7 @@
 """Shared parts of the tests: a copy of the script, a stand-in resolver.
 
 The script under test is a copy in the test's own temporary folder, with its
-three fixed places pointed away from the real system: the resolv.conf file,
+fixed places pointed away from the real system: the two resolv.conf files,
 the address of the list, and port 53. Its default database is under the home
 folder, so the copy is loaded or started with HOME set to that folder too,
 and without the XDG_DATA_HOME of whoever runs the tests.
@@ -171,6 +171,7 @@ class ScriptCase(unittest.TestCase):
         self.folder = tempfile.mkdtemp(prefix="dns-e2e-test-")
         self.addCleanup(shutil.rmtree, self.folder)
         self.resolv_conf = self.path("resolv.conf")
+        self.stub_conf = self.path("stub-upstreams.conf")
         self.list_file = self.path("list.zip")
         self.list_address = "file://" + self.list_file
         self.script_changes = []
@@ -199,6 +200,8 @@ class ScriptCase(unittest.TestCase):
         for old, new in (
                 ('RESOLV_CONF = "/etc/resolv.conf"',
                  "RESOLV_CONF = %r" % self.resolv_conf),
+                ('STUB_CONF = "/run/systemd/resolve/resolv.conf"',
+                 "STUB_CONF = %r" % self.stub_conf),
                 ('TRANCO_URL = "https://tranco-list.eu/top-1m.csv.zip"',
                  "TRANCO_URL = %r" % self.list_address),
                 ("DNS_PORT = 53", "DNS_PORT = %d" % port),

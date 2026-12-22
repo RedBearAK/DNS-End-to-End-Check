@@ -76,6 +76,7 @@ import ipaddress
 import os
 import random
 import re
+import shlex
 import socket
 import sqlite3
 import string
@@ -95,6 +96,7 @@ VERSION = "20261221.2"
 
 TRANCO_URL = "https://tranco-list.eu/top-1m.csv.zip"
 RESOLV_CONF = "/etc/resolv.conf"
+STUB_CONF = "/run/systemd/resolve/resolv.conf"
 DNS_PORT = 53
 
 # What init accepts: the list is far smaller, so anything near this is not it.
@@ -362,12 +364,29 @@ def system_resolvers(path=RESOLV_CONF):
     return servers
 
 
-def resolver_note(server):
-    """Flag resolvers that aren't the LAN resolver we think we're testing."""
-    if ipaddress.ip_address(server.address[0].partition("%")[0]).is_loopback:
-        return ("local stub — this tests the stub resolver, not the LAN resolver. "
-                "Use --resolver to target that one directly.")
-    return None
+def local_note(server, source, database):
+    """Lines to print when the resolver is on this computer, else none.
+
+    Asking it is a legitimate test. The note says what stands behind it, where
+    systemd-resolved keeps a list of that, and how to ask there directly.
+    """
+    if not ipaddress.ip_address(server.address[0].partition("%")[0]).is_loopback:
+        return []
+    text = "Note: '%s' is a resolver on this computer. " % server.text
+    if source == RESOLV_CONF:
+        text += ("Asking it is a real test: it is\nwhat the programs on this computer "
+                 "use. ")
+    behind = [one for one in system_resolvers(STUB_CONF) if one != server.text]
+    if not behind:
+        return [text + "To ask another one, add\n--resolver and its address."]
+    command = [sys.argv[0]]
+    if database != DEFAULT_DB:
+        command += ["--db", database]
+    command += ["--resolver", behind[0]]
+    return [text + "The resolvers behind it, from\n'%s':" % STUB_CONF,
+            "  " + ", ".join("'%s'" % one for one in behind),
+            "To ask the first of them directly:",
+            "  " + " ".join(shlex.quote(part) for part in command)]
 
 
 def query_with_retry(name, server, timeout, retries=1):
@@ -667,9 +686,8 @@ def test_run(args, conn, asked):
         return 2 if args.resolver is not None else 1
 
     print("Resolver under test: '%s'   (from '%s')" % (resolver, source))
-    warn = resolver_note(server)
-    if warn:
-        print("WARNING: %s" % warn)
+    for line in local_note(server, source, args.db):
+        print(line)
     print("=" * 68)
 
     passed = failed = retired = 0

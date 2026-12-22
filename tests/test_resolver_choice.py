@@ -6,6 +6,7 @@ Run: python3 -m unittest discover -s tests
 
 import contextlib
 import io
+import shutil
 import socket
 import unittest
 from unittest import mock
@@ -76,7 +77,7 @@ class ChoosingTheResolver(RunWithResolvConf):
                       "testing the first.", done.stdout)
         self.assertIn("Resolver under test: '127.0.0.1'   (from '%s')" % self.resolv_conf,
                       done.stdout)
-        self.assertIn("WARNING: local stub", done.stdout)
+        self.assertIn("Note: '127.0.0.1' is a resolver on this computer.", done.stdout)
 
     def test_option_wins_over_the_file(self):
         done = self.run_with("nameserver 192.0.2.200\n", "--resolver", "127.0.0.1")
@@ -217,6 +218,61 @@ class UnusableResolverValues(ScriptCase):
                 contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(ValueError, "Name not known"):
                 program.find_resolver("router.lan.example")
+
+
+class ResolverOnThisComputer(RunWithResolvConf):
+
+    def note(self, done):
+        """The lines between the resolver line and the rule below it."""
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("WARNING", done.stdout)
+        lines = done.stdout.splitlines()
+        start = [place for place, line in enumerate(lines)
+                 if line.startswith("Resolver under test")][0]
+        return lines[start + 1:lines.index("=" * 68)]
+
+    def test_resolvers_behind_it_are_named(self):
+        self.write("stub-upstreams.conf", "# made by a service\nnameserver 192.0.2.61\n"
+                   "nameserver fe80::5%eth7\nsearch lan.example\nnameserver 192.0.2.62\n")
+        self.assertEqual(self.note(self.run_with("nameserver 127.0.0.1\n")), [
+            "Note: '127.0.0.1' is a resolver on this computer. Asking it is a real test: "
+            "it is",
+            "what the programs on this computer use. The resolvers behind it, from",
+            "'%s':" % self.stub_conf,
+            "  '192.0.2.61', 'fe80::5%eth7', '192.0.2.62'",
+            "To ask the first of them directly:",
+            "  %s --resolver 192.0.2.61" % self.path("dns-e2e-check")])
+
+    def test_command_keeps_another_database(self):
+        self.write("stub-upstreams.conf", "nameserver 192.0.2.61\n")
+        other = self.path("other names.db")
+        shutil.copy(self.database, other)
+        self.assertEqual(
+            self.note(self.run_with("nameserver 127.0.0.1\n", "--db", other))[-1],
+            "  %s --db '%s' --resolver 192.0.2.61" % (self.path("dns-e2e-check"), other))
+
+    def test_without_the_file(self):
+        self.assertEqual(self.note(self.run_with("nameserver 127.0.0.1\n")), [
+            "Note: '127.0.0.1' is a resolver on this computer. Asking it is a real test: "
+            "it is",
+            "what the programs on this computer use. To ask another one, add",
+            "--resolver and its address."])
+
+    def test_file_that_names_only_the_same_resolver(self):
+        self.write("stub-upstreams.conf", "nameserver 127.0.0.1\n")
+        self.assertIn("add", self.note(self.run_with("nameserver 127.0.0.1\n"))[1])
+
+    def test_named_with_the_option(self):
+        """Then nothing is claimed about what the programs here use."""
+        self.write("stub-upstreams.conf", "nameserver 192.0.2.61\n")
+        note = "\n".join(self.note(self.run_with(None, "--resolver", "127.0.0.1")))
+        self.assertIn("is a resolver on this computer", note)
+        self.assertNotIn("programs", note)
+
+    def test_resolver_elsewhere_has_no_note(self):
+        program = self.load()
+        self.assertEqual(program.local_note(program.find_resolver("192.0.2.9"),
+                                            program.RESOLV_CONF, self.database), [])
 
 
 if __name__ == "__main__":
