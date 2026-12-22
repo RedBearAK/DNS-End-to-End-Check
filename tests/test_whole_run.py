@@ -814,12 +814,22 @@ class NamesUsedWhateverHappens(StopCase):
         os.close(reader)
         surroundings = self.surroundings()
         surroundings["stdout"] = writer
-        for command in ("run", "stats"):
+        for command in ("run", "stats", "--help", "--version"):
             with self.subTest(command=command):
                 done = subprocess.run(
                     [sys.executable, self.script_copy(self.resolver(healthy).port),
                      command, "--resolver", "127.0.0.1"], timeout=30, **surroundings)
                 self.assertEqual((done.returncode, done.stderr), (1, b""))
+        surroundings.update(stdout=subprocess.PIPE, stderr=writer)
+        # With nowhere to say why, a refused command line is a 2 or, where Python's
+        # own argparse passes the failed write on (3.10), a 1.
+        for arguments, statuses in ((["--count", "many"], (1, 2)),
+                                    (["stats", "--db", "absent"], (1,))):
+            with self.subTest(arguments=arguments):
+                done = subprocess.run([sys.executable, self.script_copy()] + arguments,
+                                      timeout=30, **surroundings)
+                self.assertIn(done.returncode, statuses)
+                self.assertEqual(done.stdout, b"")
         os.close(writer)
         self.assertEqual(self.used(), set(SITES))
 
@@ -1115,6 +1125,19 @@ class HintAboutTheTimeout(RunCase):
                 self.assertEqual(done.returncode, 1, done.stdout)
                 self.assertIn("-> SERVFAIL", done.stdout)
                 self.assertEqual("raise --timeout" in done.stdout, hint, done.stdout)
+
+
+class OutputThatIsClosed(RunCase):
+
+    def test_nothing_to_write_to_from_the_start(self):
+        """As with '>&-' in a shell."""
+        for arguments in (["stats"], ["--version"], ["reset"]):
+            with self.subTest(arguments=arguments):
+                done = subprocess.run(
+                    ["/bin/sh", "-c", 'exec "$@" >&-', "sh", sys.executable,
+                     self.script_copy()] + arguments, timeout=30, **self.surroundings())
+                self.assertNotIn(b"Traceback", done.stderr)
+                self.assertEqual(done.returncode, 0)
 
 
 if __name__ == "__main__":

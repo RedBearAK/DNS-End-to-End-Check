@@ -1157,7 +1157,8 @@ def leave(status, message=""):
     return status
 
 
-def main():
+def command():
+    """Read the command line and do what it says. Returns the exit status."""
     ap = argparse.ArgumentParser(
         description="Shows how a DNS resolver answers for real domain names it has "
                     "probably not cached.")
@@ -1175,7 +1176,10 @@ def main():
     ap.add_argument("--retries", type=whole_number(20), default=1,
                     help="retries after a timeout (default 1)")
     ap.add_argument("--force", action="store_true", help="rebuild corpus on init")
-    args = ap.parse_args()
+    try:
+        args = ap.parse_args()
+    except SystemExit as exc:       # after --help and --version, or when refused
+        return exc.code
 
     if args.db is None:
         args.db = DEFAULT_DB
@@ -1189,17 +1193,22 @@ def main():
         sys.stdout.reconfigure(errors="backslashreplace")
 
     try:
+        return {
+            "init": cmd_init,
+            "run": cmd_run,
+            "stats": cmd_stats,
+            "reset": cmd_reset,
+        }[args.command](args)
+    except sqlite3.Error as exc:
+        return leave(1, "Cannot use the database '%s': %s" % (args.db, exc))
+
+
+def main():
+    try:
         try:
-            code = {
-                "init": cmd_init,
-                "run": cmd_run,
-                "stats": cmd_stats,
-                "reset": cmd_reset,
-            }[args.command](args)
+            code = command()
             print(end="", flush=True)
-            return code
-        except sqlite3.Error as exc:
-            return leave(1, "Cannot use the database '%s': %s" % (args.db, exc))
+            return leave(code)
         except BrokenPipeError:         # the reader of the output has gone away
             return leave(1)
         except OSError as exc:
