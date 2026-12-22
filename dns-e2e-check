@@ -387,11 +387,10 @@ def system_resolvers(path=RESOLV_CONF):
     try:
         with open(path, errors="replace") as fh:
             for line in fh:
-                line = line.strip()
-                if line.startswith("nameserver"):
-                    parts = line.split()
-                    if len(parts) > 1:
-                        servers.append(parts[1])
+                parts = line.split()
+                if len(parts) > 1 and parts[0] == "nameserver" \
+                        and parts[1] not in servers:
+                    servers.append(parts[1])
     except OSError:
         pass
     return servers

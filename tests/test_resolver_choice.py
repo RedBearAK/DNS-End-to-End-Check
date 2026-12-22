@@ -287,6 +287,17 @@ class NoFileToTakeAResolverFrom(RunWithResolvConf):
                     "resolver to ask with\n--resolver ADDRESS.\n" % self.resolv_conf)
 
 
+class LinesOfResolvConf(ScriptCase):
+
+    def test_whole_keyword_and_each_address_once(self):
+        path = self.write("resolv.conf", (
+            "nameserverx 192.0.2.1\nnameservers 192.0.2.2\nnameserver192.0.2.3\n"
+            "nameserver 192.0.2.60\nNameserver 192.0.2.4\nnameserver 192.0.2.50\n"
+            "nameserver 192.0.2.60\nnameserver 192.0.2.55\nnameserver 192.0.2.50\n"))
+        self.assertEqual(self.load().system_resolvers(path),
+                         ["192.0.2.60", "192.0.2.50", "192.0.2.55"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
