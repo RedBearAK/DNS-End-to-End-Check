@@ -45,7 +45,8 @@ Design notes
   distinguishes the cases:
       NOERROR + answers -> working
       NXDOMAIN          -> chain worked; that domain is dead. Retire it.
-      SERVFAIL/timeout  -> resolver problem.
+      SERVFAIL/timeout  -> resolver problem. So is MALFORMED, an answer
+                           whose records cannot be read.
 
 Usage
 -----
@@ -128,6 +129,45 @@ def is_reply_to(data, packet):
             and data[12:12 + len(question)].lower() == question.lower())
 
 
+def skip_name(data, pos):
+    """Return the position after the name at POS in message DATA.
+
+    Raises ValueError or IndexError for a name that cannot be read. Every
+    compression pointer must lead further back than the part it ends, so a
+    chain of them always comes to an end.
+    """
+    after = None
+    part_start = pos
+    while True:
+        length = data[pos]
+        if length >= 0xC0:
+            target = (length & 0x3F) << 8 | data[pos + 1]
+            if after is None:
+                after = pos + 2
+            if not 12 <= target < part_start:
+                raise ValueError("compression pointer does not lead back")
+            pos = part_start = target
+        elif length > 63:
+            raise ValueError("unknown label type")
+        elif length:
+            pos += 1 + length
+        else:
+            return pos + 1 if after is None else after
+
+
+def answers_readable(data, pos, count):
+    """Whether message DATA really holds COUNT answer records from POS on."""
+    try:
+        for _ in range(count):
+            pos = skip_name(data, pos)
+            pos += 10 + struct.unpack(">H", data[pos + 8:pos + 10])[0]
+            if pos > len(data):
+                return False
+    except (IndexError, ValueError, struct.error):
+        return False
+    return True
+
+
 def dns_query(name, server, timeout=5.0, qtype=1):
     """Send a single A query over UDP. Returns a result dict.
 
@@ -150,7 +190,7 @@ def dns_query(name, server, timeout=5.0, qtype=1):
             if left <= 0:
                 raise socket.timeout()
             sock.settimeout(left)
-            data, _ = sock.recvfrom(4096)
+            data, _ = sock.recvfrom(65535)
             if is_reply_to(data, packet):
                 break
         elapsed = (time.monotonic() - started) * 1000.0
@@ -165,6 +205,11 @@ def dns_query(name, server, timeout=5.0, qtype=1):
 
     _, rflags, _, ancount, _, _ = struct.unpack(">HHHHHH", data[:12])
     rcode = rflags & 0x000F
+    # An answer cut short on purpose (TC flag) may end inside a record.
+    if ancount and not rflags & 0x0200 and not answers_readable(
+            data, len(packet), ancount):
+        return {"status": "MALFORMED", "rcode": None, "answers": 0,
+                "ad": False, "ms": elapsed}
     return {
         "status": RCODES.get(rcode, "RCODE%d" % rcode),
         "rcode": rcode,

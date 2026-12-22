@@ -179,6 +179,68 @@ class AnswersToSomethingElse(AnswerCase):
         self.assertEqual(result["status"], "REFUSED")
 
 
+class BrokenAnswers(AnswerCase):
+
+    def assertMalformed(self, answer):
+        result = self.ask(answer)
+        self.assertEqual((result["status"], result["rcode"], result["answers"]),
+                         ("MALFORMED", None, 0))
+
+    def test_fewer_records_than_claimed(self):
+        self.assertMalformed(lambda packet: reply_to(packet, claimed=3))
+        self.assertMalformed(lambda packet: reply_to(
+            packet, records=[address_record("192.0.2.40")], claimed=2))
+
+    def test_cut_inside_a_record(self):
+        for missing in (1, 4, 6, 13, 15):
+            with self.subTest(missing=missing):
+                self.assertMalformed(lambda packet, missing=missing: reply_to(
+                    packet, records=[alias_record("edge.example"),
+                                     address_record("192.0.2.41")])[:-missing])
+
+    def test_pointer_that_loops(self):
+        def to_itself(packet):
+            here = struct.pack(">H", 0xC000 | len(packet))
+            return reply_to(packet, records=[address_record("192.0.2.42", here)])
+
+        def in_a_circle(packet):
+            onward = struct.pack(">H", 0xC000 | (len(packet) + 6))
+            back = struct.pack(">H", 0xC000 | len(packet))
+            return reply_to(packet, records=[
+                address_record("192.0.2.43", b"\x03www" + onward + back)])
+        self.assertMalformed(to_itself)
+        self.assertMalformed(in_a_circle)
+
+    def test_pointer_out_of_the_message(self):
+        for owner in (b"\xff\xff", b"\xc0\x03", b"\x02ab\xc4\x00", b"\x80\x0c"):
+            with self.subTest(owner=owner):
+                self.assertMalformed(lambda packet, owner=owner: reply_to(
+                    packet, records=[address_record("192.0.2.44", owner)]))
+
+    def test_pointer_chain_that_ends_is_read(self):
+        def chained(packet):
+            first = alias_record("cdn.example", b"\x03www\xc0\x0c")
+            second = struct.pack(">H", 0xC000 | len(packet))
+            return reply_to(packet, records=[first, address_record("192.0.2.45", second)])
+        self.assertEqual(self.ask(chained)["answers"], 2)
+
+    def test_largest_datagram(self):
+        most = 65507        # what fits into one UDP datagram over IPv4
+
+        def padded(packet):
+            return reply_to(packet, records=[address_record("192.0.2.46")]).ljust(
+                most, b"\x5a")
+
+        def many_records(packet):
+            room = (most - len(packet)) // len(address_record("192.0.2.0"))
+            return reply_to(packet, records=[address_record("192.0.2.%d" % (n * n % 251))
+                                             for n in range(room)])
+        self.assertEqual(self.ask(padded)["answers"], 1)
+        self.assertGreater(self.ask(many_records)["answers"], 4000)
+        self.assertMalformed(lambda packet: reply_to(packet, claimed=2).ljust(
+            most, b"\xc3"))
+
+
 # --- next group ---
 
 if __name__ == "__main__":
