@@ -577,6 +577,11 @@ def now_iso():
 
 # ---------------------------------------------------------------- commands
 
+def shortened(text, width):
+    """TEXT, cut to WIDTH characters when it is longer, with dots to show it."""
+    return text if len(text) <= width else text[:width - 3] + "..."
+
+
 def mebibytes(size):
     return "%.1f MiB" % (size / 1048576.0)
 
@@ -983,7 +988,7 @@ def test_run(args, conn):
 
         tries = "" if r["attempts"] == 1 else "  (x%d)" % r["attempts"]
         print("  %-38s %-9s %7.1f ms  %s%s%s"
-              % (row["name"][:38], r["status"], r["ms"], verdict, flag, tries))
+              % (shortened(row["name"], 38), r["status"], r["ms"], verdict, flag, tries))
 
     passed += resolved
     failed_names = failed - failed_controls

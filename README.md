@@ -90,6 +90,8 @@ Then the names from the collection:
 
 `[AD]` means the resolver says it checked the answer with DNSSEC, a system of signatures. Many domains are not signed, so its absence is normal. The time is how long the answer took: tens to hundreds of milliseconds are usual for a name nobody has asked for lately, and a few milliseconds suggest that the answer came out of a cache.
 
+A name that is too long for its column is cut, and ends in `...`.
+
 The last line counts the lines above it. One failed name among several good ones is often a matter of that domain alone. The same kind of failure for most names, in run after run, points to the resolver or what is behind it.
 
 If the resolver says of every single name that it does not exist, the run counts as a failure and no name is retired, because it is probably giving that answer to everything. With `--count 1` this also happens when the one name drawn really is gone.

@@ -1077,6 +1077,27 @@ class StoppedByASignal(StopCase):
         self.assertIn(b"passed 7", out)
 
 
+class LongNames(StopCase):
+
+    def test_cut_name_shows_that_it_is_cut(self):
+        names = ["%s.example" % ("long-name-" * 3)[:size] for size in (29, 30, 7)]
+        names.append("a-much-%s.example.org" % ("longer-" * 7))
+        self.assertEqual([len(name) for name in names], [37, 38, 15, 68])
+        names.append("one-character-too-many-for-it-.examples")
+        self.assertEqual(len(names[-1]), 39)
+        write_list(self.list_file, ["%d,%s" % (250001 + place * place, name)
+                                    for place, name in enumerate(names)])
+        self.assertEqual(self.command("init", "--force").returncode, 0)
+        done = self.run_against(lambda packet, number: reply_to(
+            packet, records=[address_record("192.0.2.21")])
+            if question_name(packet) in names else reply_to(packet, NXDOMAIN))
+        shown = {line[2:40].rstrip() for line in done.stdout.splitlines()
+                 if line.startswith("  ")}
+        self.assertEqual(shown, set(names[:3]) | {
+            "a-much-longer-longer-longer-longer-...", "one-character-too-many-for-it-.exam..."})
+        self.assertEqual(self.used(), set(names))
+
+
 if __name__ == "__main__":
     unittest.main()
 
