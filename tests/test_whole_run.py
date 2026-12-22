@@ -1210,6 +1210,29 @@ class BlockedNames(StopCase):
                          "passed 6 failed 0 retired 0 slow 1 blocked?: 1")
 
 
+class RepliesThatAreCutOff(StopCase):
+
+    def test_named_and_counted_as_a_failure(self):
+        """The system reports an error while the reply is waited for."""
+        code, out, err, asked = self.run_with(
+            "                data = sock.recv(65535)\n",
+            "if name == 'plain-shop.example' or name.endswith('.com'):",
+            "    raise OSError(100, 'Network is down')")
+        self.assertEqual((code, err), (1, ""))
+        done = subprocess.CompletedProcess([], code, out, err)
+        self.assertEqual(self.line(done, "[control] full chain"),
+                         "[control] full chain CUT OFF N ms UNEXPECTED")
+        self.assertEqual(self.line(done, "plain-shop"),
+                         "plain-shop.example CUT OFF N ms the wait was cut off")
+        self.assertEqual(self.line(done, "passed"), "passed 5 failed 2 retired 0")
+        reason = "the wait was cut off ([Errno 100] Network is down)"
+        self.assertEqual(out.splitlines()[-2:], [
+            "  - chain control: " + reason, "  - 'plain-shop.example' -> " + reason])
+        self.assertEqual(asked.count("plain-shop.example"), 1)      # no second try
+        self.assertEqual(self.used(), set(SITES) - {"plain-shop.example"})
+        self.assertRuns(1)
+
+
 if __name__ == "__main__":
     unittest.main()
 
