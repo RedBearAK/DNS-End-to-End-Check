@@ -4,6 +4,7 @@ Asserted are the exit status and the lines a person reads.
 Run: python3 -m unittest discover -s tests
 """
 
+import ast
 import contextlib
 import io
 import os
@@ -20,8 +21,8 @@ import unittest
 from contextlib import closing
 from unittest import mock
 
-from e2e_support import (NOERROR, NXDOMAIN, SERVFAIL, ScriptCase, address_record,
-                         alias_record, question_name, reply_to, write_list)
+from e2e_support import (NOERROR, NXDOMAIN, SCRIPT, SERVFAIL, ScriptCase,
+                         address_record, alias_record, question_name, reply_to, write_list)
 
 SITES = {
     "plain-shop.example": [address_record("192.0.2.10")],
@@ -598,6 +599,45 @@ class StartingTheCorpusAgain(RunCase):
         self.assertIn("Corpus exhausted", done.stderr)
         self.assertEqual(marks[:3], [4, 4, 0])
         self.assertEqual(len(marks), 5)
+
+
+class OutputThatTakesOnlyAscii(RunCase):
+
+    def setUp(self):
+        super().setUp()
+        self.variables["PYTHONIOENCODING"] = "ascii:strict"
+
+    def test_own_texts_are_ascii(self):
+        """Every string the program can print, seen in its source."""
+        with open(SCRIPT, encoding="utf-8") as handle:
+            tree = ast.parse(handle.read())
+        texts = {id(node.body[0].value) for node in ast.walk(tree)
+                 if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef))
+                 and ast.get_docstring(node)}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) \
+                    and id(node) not in texts:
+                with self.subTest(line=node.lineno):
+                    node.value.encode("ascii")
+
+    def test_values_from_outside_do_not_stop_a_run(self):
+        other = self.path("donn\u00e9es.db")
+        write_list(self.list_file, ["250001,b\u00fccher.example", "250002,\u5e97.example",
+                                    "250005,plain.example"])
+        done = self.command("init", "--db", other)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+        def answer(packet, number):
+            return reply_to(packet, SERVFAIL if number > 2 else NXDOMAIN)
+        for count in ("2", "3"):        # the second one starts the corpus again
+            done = self.run_against(answer, "--count", count, "--db", other)
+            self.assertEqual(done.returncode, 1, done.stderr)
+            self.assertIn("Before assuming the resolver", done.stdout)
+        self.assertIn("b\\xfccher.example", done.stdout)
+        self.assertIn("\\u5e97.example", done.stdout)
+        done = self.command("stats", "--db", other)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("donn\\xe9es.db", done.stdout)
 
 
 if __name__ == "__main__":

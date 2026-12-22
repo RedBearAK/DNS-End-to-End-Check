@@ -719,7 +719,7 @@ def test_run(args, conn, asked):
     # --- corpus domains
     rows = pick_domains(conn, args.count)
     if len(rows) < args.count:
-        print("Corpus exhausted — recycling (all domains marked unused).",
+        print("Corpus exhausted: recycling (all domains marked unused).",
               file=sys.stderr)
         conn.execute("UPDATE domains SET used_at = NULL WHERE retired = 0")
         conn.commit()
@@ -821,7 +821,7 @@ def test_run(args, conn, asked):
     if failed_names:
         print("\nBefore assuming the resolver is broken, check whether every\n"
               "successful query in this run was also slow. If so, raise --timeout\n"
-              "rather than chasing a fault — these domains may simply have distant\n"
+              "rather than chasing a fault: these domains may simply have distant\n"
               "or unresponsive authoritative servers.")
     return 1 if failed else 0
 
@@ -916,6 +916,10 @@ def main():
                     help="retries after a timeout (default 1)")
     ap.add_argument("--force", action="store_true", help="rebuild corpus on init")
     args = ap.parse_args()
+
+    # A path or a name may hold a character the output cannot show.
+    if hasattr(sys.stdout, "reconfigure"):      # from Python 3.7 on
+        sys.stdout.reconfigure(errors="backslashreplace")
 
     try:
         return {
