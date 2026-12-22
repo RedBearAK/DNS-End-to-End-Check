@@ -9,6 +9,7 @@ Run: python3 -m unittest discover -s tests
 import os
 import sqlite3
 import unittest
+import zipfile
 from contextlib import closing
 
 from e2e_support import (NXDOMAIN, ScriptCase, address_record, question_name,
@@ -192,6 +193,39 @@ class Books(CorpusCase):
         self.assertFalse(os.path.exists(self.database))
         self.assertIn("total domains : 3",
                       self.command("stats", "--db", other).stdout)
+
+
+class ListThatCannotBeRead(CorpusCase):
+
+    def assertRefused(self, *options):
+        done = self.command("init", *options)
+        self.assertNoTraceback(done)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("Could not get the list from 'file://%s': " % self.list_file,
+                      done.stderr)
+        self.assertNotIn("Corpus built", done.stdout)
+
+    def test_download_fails(self):
+        self.assertRefused()
+
+    def test_not_a_zip(self):
+        self.write("list.zip", "<html><body>Too busy, come back later</body></html>")
+        self.assertRefused()
+
+    def test_zip_without_a_file(self):
+        write_list(self.list_file, [])
+        with zipfile.ZipFile(self.list_file, "w"):
+            pass
+        self.assertRefused()
+
+    def test_damaged_zip_leaves_the_old_corpus(self):
+        self.few_names(7)
+        write_list(self.list_file, list_rows()[:3000])      # read to its end
+        with open(self.list_file, "r+b") as handle:
+            handle.seek(900)
+            handle.write(b"\x55\x02\xfe" * 30)
+        self.assertRefused("--force")
+        self.assertEqual(self.query("SELECT COUNT(*) FROM domains"), [(7,)])
 
 
 # --- next group ---

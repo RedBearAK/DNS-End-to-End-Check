@@ -75,7 +75,9 @@ import struct
 import sys
 import time
 import zipfile
+import zlib
 from datetime import datetime, timezone
+from http.client import HTTPException
 from io import BytesIO
 from urllib.request import urlopen
 
@@ -320,22 +322,13 @@ def now_iso():
 
 # ---------------------------------------------------------------- commands
 
-def cmd_init(args):
-    conn = open_db(args.db)
-    existing = conn.execute("SELECT COUNT(*) AS n FROM domains").fetchone()["n"]
-    if existing and not args.force:
-        print("Corpus already holds %d domains. Use --force to rebuild." % existing)
-        return 1
-
-    print("Downloading Tranco list from %s ..." % TRANCO_URL, file=sys.stderr)
-    with urlopen(TRANCO_URL, timeout=120) as resp:
-        blob = resp.read()
-    print("  %.1f MB downloaded" % (len(blob) / 1e6), file=sys.stderr)
-
+def read_list(blob):
+    """Return the (name, rank) rows of the corpus slice from the zipped list."""
+    rows = []
     with zipfile.ZipFile(BytesIO(blob)) as zf:
-        member = zf.namelist()[0]
-        with zf.open(member) as fh:
-            rows = []
+        if not zf.namelist():
+            raise ValueError("the zip file is empty")
+        with zf.open(zf.namelist()[0]) as fh:
             for line in fh:
                 try:
                     rank_s, name = line.decode().strip().split(",", 1)
@@ -346,6 +339,27 @@ def cmd_init(args):
                     rows.append((name, rank))
                 elif rank > SLICE_END:
                     break
+    return rows
+
+
+def cmd_init(args):
+    conn = open_db(args.db)
+    existing = conn.execute("SELECT COUNT(*) AS n FROM domains").fetchone()["n"]
+    if existing and not args.force:
+        print("Corpus already holds %d domains. Use --force to rebuild." % existing)
+        return 1
+
+    print("Downloading Tranco list from %s ..." % TRANCO_URL, file=sys.stderr)
+    try:
+        with urlopen(TRANCO_URL, timeout=120) as resp:
+            blob = resp.read()
+        print("  %.1f MB downloaded" % (len(blob) / 1e6), file=sys.stderr)
+        rows = read_list(blob)
+    except (OSError, HTTPException, zipfile.BadZipFile, zlib.error, EOFError,
+            NotImplementedError, RuntimeError, ValueError) as exc:
+        print("Could not get the list from '%s': %s" % (TRANCO_URL, exc),
+              file=sys.stderr)
+        return 1
 
     random.shuffle(rows)
     if args.force:
