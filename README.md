@@ -100,7 +100,7 @@ When an answer takes longer than about 2 seconds, a line says what the tool is w
   ... waiting for resolver '192.168.1.1' to answer for 'garden-tools.example': try 1 of 2, 2 s so far, this try ends after 10 s and another one follows
 ```
 
-With a resolver that does not answer at all, a run takes about two minutes, because each question is given 10 seconds and each name is tried twice. `--timeout 2` makes that shorter. You can stop a run at any time with Ctrl+C. The names it has already asked for are recorded as used, and the run is not counted. The same holds when a run ends early for another reason.
+With a resolver that does not answer at all, a run takes about two minutes, because each question is given 10 seconds and each name is tried twice. `--timeout 2` makes that shorter. You can stop a run at any time with Ctrl+C. The names it has already asked for are recorded as used, and the run is not counted. The same holds when it is stopped by a signal that ends a program in the ordinary way (`SIGTERM`, or the `SIGHUP` of a closed terminal window), or by an error. A kill that cannot be caught (`kill -9`) or a power loss records nothing.
 
 ## Why it picks unusual names
 
@@ -174,6 +174,7 @@ For use in scripts, the exit status is:
 | 1 | Something failed in a run, or the command could not do its work: for example no collection of names yet, a `--db` folder that does not exist, a download that did not work, or output that could not be written |
 | 2 | The command line was refused: an unknown command or option, or a value that cannot be used, such as a `--resolver` that is no address and no known host name |
 | 130 | Stopped with Ctrl+C |
+| 143, 129 | A run was stopped by `SIGTERM` or `SIGHUP` |
 
 ## Where it keeps its data
 
@@ -190,7 +191,7 @@ sudo rm /usr/local/bin/dns-e2e-check
 
 ### If you used a copy from before the first release
 
-Those copies kept their data in `~/.dns-e2e-check.sqlite3`: move that file to the place above, or run `init` again and delete it.
+Those copies kept their data in `~/.dns-e2e-check.sqlite3`. That file is no longer read and can be deleted. `dns-e2e-check init` makes the new one.
 
 ## Where the names come from
 
@@ -208,13 +209,14 @@ The authors of the list ask that their publication be cited:
 - **UDP only.** It does not ask over TCP, TLS or HTTPS, though the resolver may use those itself for its own questions. An answer that is too big for one UDP packet is reported as truncated and not asked for again over TCP.
 - **It asks for IPv4 addresses only.** The resolver itself may have an IPv4 or an IPv6 address, but the names are not asked for their IPv6 addresses.
 - **Blocked names can look fine.** An ad-blocking resolver that answers with a stand-in address such as `0.0.0.0` gets an `OK` for that name.
+- **Blocked names can look gone.** Some filtering resolvers answer "does not exist" for a name they block. It then looks like an expired one, and is retired from the collection when another name in the same run resolved.
 - **A browser can go its own way.** Some browsers send their questions to a DNS service of their own, whatever your resolver does.
 
 ## Other tools
 
-We found no other tool that combines these: names that are unlikely to be cached, no early reuse of a name, two controls, and a short readable result (searched December 2026). These come near it, or do something related:
-
 Getting past a cache with a random label in front of a known domain is common. What this tool does differently is the choice of names: real, rarely asked for, from many unrelated zones (each with servers of its own), and different in each run.
+
+We found no other tool that combines these: names that are unlikely to be cached, no early reuse of a name, two controls, and a short readable result (searched December 2026). These come near it, or do something related:
 
 - **dnsdiag** (`--cache-miss`), **flamethrower** and browser checks such as **dnscheck.tools**, which test names under their own zone, use random labels.
 - **dnsbulktest** from PowerDNS, given a slice of the same list, sends real, rarely asked names and reports counts and timings.
