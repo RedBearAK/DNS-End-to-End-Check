@@ -240,7 +240,7 @@ class NamesThatCannotBeAsked(CorpusCase):
         server = self.resolver(lambda packet, number: reply_to(packet, NXDOMAIN))
         done = self.command("run", "--resolver", "127.0.0.1", port=server.port)
         self.assertNoTraceback(done)
-        self.assertIn("retired 2", done.stdout)
+        self.assertIn("(2 of 2)", done.stdout)
 
 
 class DatabaseThatCannotBeUsed(CorpusCase):

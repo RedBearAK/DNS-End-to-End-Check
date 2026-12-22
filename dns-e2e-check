@@ -44,7 +44,10 @@ Design notes
   anyway, so it would prove nothing. The rcode alone
   distinguishes the cases:
       NOERROR + answers -> working
-      NXDOMAIN          -> chain worked; that domain is dead. Retire it.
+      NXDOMAIN          -> chain worked; that domain is dead. Retire it, but
+                           only when another name of the run resolved: from a
+                           resolver that finds no name at all it proves
+                           nothing, and the run is a failure.
       SERVFAIL/timeout  -> resolver problem. So is MALFORMED, an answer
                            whose records cannot be read.
 
@@ -81,7 +84,7 @@ from http.client import HTTPException
 from io import BytesIO
 from urllib.request import urlopen
 
-VERSION = "20261221"
+VERSION = "20261221.1"
 
 TRANCO_URL = "https://tranco-list.eu/top-1m.csv.zip"
 DEFAULT_DB = os.path.expanduser("~/.dns-e2e-check.sqlite3")
@@ -400,6 +403,11 @@ def cmd_run(args):
         conn.execute("UPDATE domains SET used_at = NULL WHERE retired = 0")
         conn.commit()
         rows = pick_domains(conn, args.count)
+    if args.count and not rows:
+        print("No names left to ask for: all %d are retired. "
+              "Run '%s init --force' to build a new corpus."
+              % (total, sys.argv[0]), file=sys.stderr)
+        return 1
 
     resolver, source = args.resolver, "--resolver"
     if resolver is None:
@@ -450,7 +458,9 @@ def cmd_run(args):
     print("-" * 68)
 
     # --- corpus domains
-    slow = 0
+    slow = resolved = 0
+    failed_controls = failed
+    dead = []
     for row in rows:
         r = query_with_retry(row["name"], resolver, args.timeout, args.retries)
         flag = "  [AD]" if r["ad"] else ""
@@ -462,22 +472,22 @@ def cmd_run(args):
             notes.append("%s -> no answer after %d attempts (%.0fs each)"
                          % (row["name"], r["attempts"], args.timeout))
             mark_used = False
-        elif r["first_timeout"] and r["rcode"] in (0, 3):
+        elif r["rcode"] == 3:
+            # Believed only when another name resolves; decided after the loop.
+            verdict = "does not exist"
+            dead.append(row["id"])
+        elif r["first_timeout"] and r["rcode"] == 0:
             # Recovered on retry. If the retry was fast the resolver had already
             # cached it, so the chain worked — we were just impatient.
             cached = r["ms"] < 150
             verdict = ("SLOW (resolved, cached on retry)" if cached
                        else "SLOW (resolved on retry)")
             slow += 1
-            passed += 1
+            resolved += 1
         elif r["rcode"] == 0 and r["answers"] > 0:
-            verdict, passed = "OK", passed + 1
-        elif r["rcode"] == 3:
-            # Chain worked; the domain itself is gone. Retire, not a failure.
-            verdict, retired = "dead — retired", retired + 1
-            conn.execute("UPDATE domains SET retired = 1 WHERE id = ?", (row["id"],))
+            verdict, resolved = "OK", resolved + 1
         elif r["rcode"] == 0:
-            verdict, passed = "NODATA (no A record)", passed + 1
+            verdict, resolved = "NODATA (no A record)", resolved + 1
         else:
             verdict, failed = "RESOLVER PROBLEM", failed + 1
             notes.append("%s -> %s" % (row["name"], r["status"]))
@@ -493,6 +503,19 @@ def cmd_run(args):
         tries = "" if r["attempts"] == 1 else "  (x%d)" % r["attempts"]
         print("  %-38s %-9s %7.1f ms  %s%s%s"
               % (row["name"][:38], r["status"], r["ms"], verdict, flag, tries))
+
+    passed += resolved
+    all_dead = bool(rows) and len(dead) == len(rows)
+    if resolved:
+        # The chain worked, so these domains are gone. Not a failure.
+        retired = len(dead)
+        conn.executemany("UPDATE domains SET retired = 1 WHERE id = ?",
+                         [(number,) for number in dead])
+    elif all_dead:
+        failed += 1
+        notes.append('the resolver answered "does not exist" for every real name '
+                     "asked (%d of %d), so it is probably answering that to "
+                     "everything; no name was retired" % (len(dead), len(rows)))
 
     conn.execute(
         "INSERT INTO runs (started_at, resolver, passed, failed, retired, notes) "
@@ -513,6 +536,10 @@ def cmd_run(args):
         print("\nFAILURES:")
         for n in notes:
             print("  - %s" % n)
+    if dead and not resolved and not all_dead:
+        print("\n%d names were not retired although the resolver says they do not\n"
+              "exist, because no other name resolved in this run." % len(dead))
+    if failed > failed_controls + all_dead:
         print("\nBefore assuming the resolver is broken, check whether every\n"
               "successful query in this run was also slow. If so, raise --timeout\n"
               "rather than chasing a fault — these domains may simply have distant\n"

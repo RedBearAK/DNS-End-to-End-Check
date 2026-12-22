@@ -5,7 +5,9 @@ Run: python3 -m unittest discover -s tests
 """
 
 import re
+import sqlite3
 import unittest
+from contextlib import closing
 
 from e2e_support import (NOERROR, NXDOMAIN, SERVFAIL, ScriptCase, address_record,
                          alias_record, question_name, reply_to, write_list)
@@ -177,6 +179,98 @@ class OptionValues(RunCase):
                 self.assertNoTraceback(done)
                 self.assertEqual(done.returncode, 1)
                 self.assertIn("ERROR:", self.line(done, "[control] resolver alive"))
+
+
+class NamesThatDoNotExist(RunCase):
+
+    def run_with_alive(self, alive, *options, slow=()):
+        """A run in which only the names in ALIVE exist."""
+        asked = set()
+
+        def answer(packet, number):
+            name = question_name(packet)
+            if name in slow and name not in asked:
+                asked.add(name)
+                return None
+            return healthy(packet) if name in alive else reply_to(packet, NXDOMAIN)
+        return self.run_against(answer, *options)
+
+    def assertRetired(self, count):
+        self.assertIn("  retired     : %d  " % count, self.command("stats").stdout)
+
+    def test_all_dead_is_a_failure_and_retires_nothing(self):
+        done = self.run_with_alive(())
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertEqual(self.line(done, "last-one"),
+                         "last-one.co.example NXDOMAIN N ms does not exist")
+        self.assertEqual(self.line(done, "passed"), "passed 2 failed 1 retired 0")
+        self.assertIn('the resolver answered "does not exist" for every real name '
+                      "asked (5 of 5)", done.stdout)
+        self.assertNotIn("raise --timeout", done.stdout)
+        self.assertRetired(0)
+
+    def test_all_dead_on_the_second_try_is_no_slow_success(self):
+        done = self.run_with_alive((), "--timeout", "0.4", slow=tuple(SITES))
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertEqual(self.line(done, "passed"), "passed 2 failed 1 retired 0")
+        self.assertRetired(0)
+
+    def test_one_alive_retires_the_others(self):
+        done = self.run_with_alive(("aliased.example.org",))
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(self.line(done, "passed"), "passed 3 failed 0 retired 4")
+        self.assertRetired(4)
+
+    def test_name_without_an_address_counts_as_alive(self):
+        done = self.run_with_alive(("mail-only.example",))
+        self.assertEqual(self.line(done, "passed"), "passed 3 failed 0 retired 4")
+
+    def test_place_of_the_live_name_makes_no_difference(self):
+        """The live answer may come first, in the middle or last."""
+        for place in (1, 3, 5):
+            with self.subTest(place=place):
+                self.assertEqual(self.command("init", "--force").returncode, 0)
+
+                def answer(packet, number, place=place):
+                    if number == 2 + place:
+                        return reply_to(packet, records=SITES["plain-shop.example"])
+                    return reply_to(packet, NXDOMAIN)
+                done = self.run_against(answer)
+                self.assertEqual(done.returncode, 0, done.stdout)
+                self.assertEqual(self.line(done, "passed"),
+                                 "passed 3 failed 0 retired 4")
+                self.assertRetired(4)
+
+    def test_dead_and_failing_names_without_a_live_one(self):
+        def answer(packet, number):
+            code = SERVFAIL if number in (4, 5) else NXDOMAIN
+            return reply_to(packet, code)
+        done = self.run_against(answer)
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(self.line(done, "passed"), "passed 2 failed 2 retired 0")
+        self.assertNotIn("for every real name", done.stdout)
+        self.assertIn("3 names were not retired", done.stdout)
+        self.assertRetired(0)
+
+    def test_count_of_one(self):
+        done = self.run_with_alive((), "--count", "1")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertEqual(self.line(done, "passed"), "passed 2 failed 1 retired 0")
+        self.assertIn("(1 of 1)", done.stdout)
+        self.assertRetired(0)
+        done = self.run_with_alive(tuple(SITES), "--count", "1")
+        self.assertEqual(done.returncode, 0, done.stdout)
+
+    def test_corpus_with_every_name_retired(self):
+        self.run_with_alive(("aliased.example.org",))
+        self.assertEqual(self.run_with_alive((), "--count", "1").returncode, 1)
+        with closing(sqlite3.connect(self.database)) as connection:
+            connection.execute("UPDATE domains SET retired = 1")
+            connection.commit()
+        done = self.run_with_alive(())
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("No names left to ask for", done.stderr)
+        self.assertEqual(self.server.asked, [])
 
 
 if __name__ == "__main__":
