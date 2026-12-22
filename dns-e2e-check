@@ -484,9 +484,32 @@ CREATE TABLE IF NOT EXISTS meta (
 
 def make_folder(path):
     """Make folder PATH and the missing ones above it, for this user only."""
+    missing = []
+    while not os.path.isdir(path) and os.path.dirname(path) != path:
+        missing.append(path)
+        path = os.path.dirname(path)
     if not os.path.isdir(path):
-        make_folder(os.path.dirname(path))
-        os.mkdir(path, 0o700)
+        raise FileNotFoundError("'%s' is not a folder" % path)
+    for path in reversed(missing):
+        try:
+            os.mkdir(path, 0o700)
+        except FileExistsError:
+            if not os.path.isdir(path):     # else another program was quicker
+                raise
+
+
+def check_folder(database):
+    """Raise the error that writing DATABASE would meet, as far as can be seen."""
+    folder = os.path.dirname(os.path.abspath(database))
+    if database != DEFAULT_DB and not os.path.isdir(folder):
+        raise sqlite3.OperationalError("its folder does not exist")
+    while not os.path.lexists(folder):
+        folder = os.path.dirname(folder)
+    if not os.path.isdir(folder):
+        raise sqlite3.OperationalError("its folder cannot be made: '%s' is not a "
+                                       "folder" % folder)
+    if not os.access(folder, os.W_OK | os.X_OK):
+        raise sqlite3.OperationalError("nothing can be written in '%s'" % folder)
 
 
 def open_db(path):
@@ -597,10 +620,7 @@ def cmd_init(args):
         print("Corpus already holds %d domains. Use --force to rebuild." % existing)
         return 1
 
-    if args.db != DEFAULT_DB and not os.path.isdir(os.path.dirname(
-            os.path.abspath(args.db))):
-        raise sqlite3.OperationalError("its folder does not exist")
-
+    check_folder(args.db)
     print("Downloading Tranco list from '%s' (gives up when nothing arrives for "
           "%d s) ..." % (TRANCO_URL, DOWNLOAD_SILENCE), file=sys.stderr, flush=True)
     try:
@@ -958,7 +978,8 @@ def main():
     ap.add_argument("--version", action="version", version="dns-e2e-check " + VERSION)
     ap.add_argument("command", nargs="?", default="run",
                     choices=["init", "run", "stats", "reset"])
-    ap.add_argument("--db", default=DEFAULT_DB, help="database file")
+    ap.add_argument("--db", help="database file (default: '%s')"
+                    % DEFAULT_DB.replace("%", "%%"))
     ap.add_argument("--resolver", default=None,
                     help="resolver to test (default: first nameserver in %s, "
                          "i.e. whatever DHCP handed this machine)" % RESOLV_CONF)
@@ -969,6 +990,13 @@ def main():
                     help="retries after a timeout (default 1)")
     ap.add_argument("--force", action="store_true", help="rebuild corpus on init")
     args = ap.parse_args()
+
+    if args.db is None:
+        args.db = DEFAULT_DB
+        if not os.path.isabs(args.db):
+            print("The usual place for the database, '%s', is not an absolute path. "
+                  "Give one with --db PATH." % args.db, file=sys.stderr)
+            return 1
 
     # A path or a name may hold a character the output cannot show.
     if hasattr(sys.stdout, "reconfigure"):      # from Python 3.7 on

@@ -14,6 +14,7 @@ import stat
 import unittest
 import zipfile
 from contextlib import closing
+from unittest import mock
 
 from e2e_support import (NXDOMAIN, ScriptCase, StandInSite, address_record,
                          question_name, reply_to, write_list)
@@ -493,6 +494,77 @@ class DamageBehindTheWindow(CorpusCase):
                     "500001,just-out.example", "499998,late.example"])
         self.assertEqual(self.query("SELECT rank FROM domains ORDER BY rank"),
                          [(250004,), (499998,)])
+
+
+class FoldersForTheDatabase(CorpusCase):
+
+    def setUp(self):
+        super().setUp()
+        write_list(self.list_file, ["250001,one.example", "250031,two.example",
+                                    "250007,three.example"])
+
+    def assertRefusedBeforeTheDownload(self, reason, *options):
+        done = self.command("init", *options)
+        self.assertNoTraceback(done)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn(reason, done.stderr)
+        self.assertNotIn("Downloading", done.stderr)
+
+    def test_home_that_is_no_absolute_path(self):
+        self.script_copy()
+        for home in ("some/home", ".", "~"):
+            self.variables["HOME"] = home
+            for command in ("init", "run", "stats", "reset"):
+                with self.subTest(home=home, command=command):
+                    done = self.command(command)
+                    self.assertNoTraceback(done)
+                    self.assertEqual(done.returncode, 1)
+                    self.assertIn("The usual place for the database, '%s', is not an "
+                                  "absolute path. Give one with --db PATH." % os.path.join(
+                                      home, ".local/share/dns-e2e-check/corpus.sqlite3"),
+                                  done.stderr)
+        self.assertEqual(sorted(os.listdir(self.folder)), ["dns-e2e-check", "list.zip"])
+        self.assertEqual(self.command("init", "--db", "here.db").returncode, 0)
+
+    def test_making_a_folder_always_ends(self):
+        program = self.load()
+        with mock.patch.object(program.os.path, "isdir", return_value=False), \
+                mock.patch.object(program.os, "mkdir", side_effect=OSError("no")):
+            for path in ("", "/", "rel/ative", "//", "/deep/er/still"):
+                with self.subTest(path=path):
+                    with self.assertRaises(OSError):
+                        program.make_folder(path)
+
+    def test_folder_that_another_program_makes_meanwhile(self):
+        program = self.load()
+        real = os.mkdir
+
+        def made_twice(path, mode=0o777):
+            real(path)
+            real(path)
+        with mock.patch.object(program.os, "mkdir", side_effect=made_twice):
+            program.make_folder(self.path("new/folder"))
+        self.assertTrue(os.path.isdir(self.path("new/folder")))
+
+    def test_file_in_the_way(self):
+        self.write(".local/share", "a file")
+        self.assertRefusedBeforeTheDownload(
+            "its folder cannot be made: '%s' is not a folder" % self.path(".local/share"))
+
+    @unittest.skipIf(os.geteuid() == 0, "root may write everywhere")
+    def test_folders_without_the_right_to_write(self):
+        os.mkdir(self.path(".local"))
+        os.mkdir(self.path("other"))
+        for name, options in ((".local", ()), ("other", ("--db", self.path("other/x.db")))):
+            with self.subTest(name=name):
+                os.chmod(self.path(name), 0o500)
+                self.addCleanup(os.chmod, self.path(name), 0o700)
+                self.assertRefusedBeforeTheDownload(
+                    "nothing can be written in '%s'" % self.path(name), *options)
+
+    def test_missing_folder_of_the_option(self):
+        self.assertRefusedBeforeTheDownload(
+            "its folder does not exist", "--db", self.path("absent/x.db"))
 
 
 if __name__ == "__main__":
