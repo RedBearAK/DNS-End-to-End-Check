@@ -1,77 +1,8 @@
 # DNS End-to-End Check
 
-Find out whether your DNS really works, or only remembers old answers.
+Test your DNS by looking up a few real website names that probably nobody near you has looked up lately.
 
-`dns-e2e-check` is a single Python script. It asks your DNS resolver for names it has almost certainly never been asked for, so the answers have to come from the internet and not from somebody's memory.
-
-## Why a normal lookup proves little
-
-Every time you open a website, something has to turn its name into an address. That is the job of a DNS resolver, usually in your router or at your internet provider. To save time, resolvers keep the answers they have already found, often for hours. So do your browser, your operating system and other devices along the way.
-
-That memory (the "cache") gets in the way when you test. You look up a well-known site, get an address, and conclude that DNS works. But the answer may have been stored this morning, and the connection behind the resolver may have been broken since. The opposite happens too: you repair something, and an old stored failure makes it look broken still.
-
-This tool avoids the question of who remembers what. It keeps its own collection of about 250,000 real domain names from the middle of a public ranking: not so popular that someone in your house has just visited them, not so obscure that most are gone. Each run takes a few that it has not used before and sends the questions straight to the resolver, past the caches of your browser and operating system.
-
-## What you need
-
-| Requirement | Details |
-|---|---|
-| Python | 3.6 or newer, judged from the language and library features the script uses. The tests have been run with 3.10 to 3.13. Nothing else has to be installed |
-| System | Developed and tested on Linux. macOS should work but is untested. On Windows you always have to name the resolver with `--resolver`, and it is untested |
-| Network | Internet access for `init`, which downloads the list of names, and permission to send DNS queries (UDP port 53) to the resolver |
-
-No administrator rights are needed to run it.
-
-## Install
-
-Download the script and its checksum from the newest release:
-
-```
-curl -fLO https://github.com/RedBearAK/DNS-End-to-End-Check/releases/latest/download/dns-e2e-check
-curl -fLO https://github.com/RedBearAK/DNS-End-to-End-Check/releases/latest/download/dns-e2e-check.sha256
-```
-
-Compare the two. This has to print `dns-e2e-check: OK`:
-
-```
-sha256sum -c dns-e2e-check.sha256
-```
-
-On a Mac, use this instead:
-
-```
-shasum -a 256 -c dns-e2e-check.sha256
-```
-
-The checksum shows that the download arrived undamaged. It does not prove who made the file.
-
-Make it executable and put it where commands are found (this asks for your password):
-
-```
-chmod +x dns-e2e-check
-sudo mkdir -p /usr/local/bin
-sudo mv dns-e2e-check /usr/local/bin/
-```
-
-To update, do the same again with the newer release. Your collection of names is kept.
-
-## First use
-
-Build the collection of names once. This downloads the list, a file of some megabytes:
-
-```
-dns-e2e-check init
-```
-
-Then test, as often as you like:
-
-```
-dns-e2e-check
-```
-
-## Reading the result
-
-A run looks like this. The names and times here are made up:
+DNS is what turns a name like `example.com` into the address your computer connects to. Names that were looked up before are often remembered for a while, by your computer, your router or your internet provider. So when a website you use every day is found, that may only show that something remembered the answer. This tool picks names that are probably not remembered, looks them up, and shows you what happened. You get a few results to look at, not a diagnosis.
 
 ```
 Resolver under test: '192.168.1.1'   (from '/etc/resolv.conf')
@@ -88,110 +19,199 @@ Resolver under test: '192.168.1.1'   (from '/etc/resolv.conf')
 passed 6   failed 0   retired 1
 ```
 
-**The short version: `failed 0`, with `OK` on most of the names, means your DNS works all the way.**
+The names and times in this example are made up. What the lines mean is explained [further down](#reading-a-run).
 
-The first line says which resolver was tested. The two controls come next:
+## Get it
 
-- **resolver alive** asks for a name under `.invalid`, an ending that is reserved and never exists. The right answer is "no such name" (`NXDOMAIN`), and a resolver can give it by itself.
-- **full chain** asks for a random name under `.com`. The right answer is again "no such name", but to know that, the resolver normally has to ask the servers in charge of `.com`.
+You need Linux or a similar system, with Python 3, which most Linux systems already have. Download the program and the small file that goes with it:
 
-If a control says `UNEXPECTED` with `NOERROR`, something is inventing addresses for names that do not exist. Some internet providers do this to show you a search page.
+```
+curl -fLO https://github.com/RedBearAK/DNS-End-to-End-Check/releases/download/RELEASE-TAG/dns-e2e-check
+curl -fLO https://github.com/RedBearAK/DNS-End-to-End-Check/releases/download/RELEASE-TAG/dns-e2e-check.sha256
+```
+
+Check that the download arrived undamaged. This has to print `dns-e2e-check: OK`:
+
+```
+sha256sum -c dns-e2e-check.sha256
+```
+
+(On a Mac: `shasum -a 256 -c dns-e2e-check.sha256`)
+
+Put it where your system finds commands. This asks for your password:
+
+```
+chmod +x dns-e2e-check
+sudo mkdir -p /usr/local/bin
+sudo mv dns-e2e-check /usr/local/bin/
+```
+
+## Use it
+
+```
+dns-e2e-check
+```
+
+The first time, it has no names yet. It tells you where it would download a list of names from, how large the download is and where the names would be kept, and asks whether to go ahead. Type `y` and press Enter. After that, the same command does one test each time, with other names.
+
+To see how many names are left and how the last runs went:
+
+```
+dns-e2e-check stats
+```
+
+## Reading a run
+
+The program that answers DNS questions for your computer is called a resolver. It is usually in your router or at your internet provider. The output shows what the resolver said.
+
+In the example at the top, the resolver answered every question, found four of the five real names, and said that the fifth is gone. The times are what you would expect for names that had to be fetched. Each line is one observation. Look at them together, and run it again if something looks odd: the next run asks for other names.
+
+The first line says which resolver was asked. The two controls come next:
+
+- **resolver alive** asks for a name under `.invalid`, an ending that is reserved and never exists. The expected answer is "no such name" (`NXDOMAIN`), and a resolver can give it by itself.
+- **full chain** asks for a random name under `.com`. The expected answer is again "no such name". Nobody has asked for that name before, so the resolver nearly always has to go the whole way to the servers in charge of `.com`.
+
+`UNEXPECTED` means a control got some other answer, or none. With `NOERROR`, something along the way is giving out answers for names that do not exist. Some internet providers do this to show you a search page.
 
 Then the names from the collection:
 
-| You see | It means |
+| You see | What came back |
 |---|---|
-| `OK` | The name was looked up and has an address |
-| `NODATA (no A record)` | The name exists but has no IPv4 address. The lookup worked |
-| `does not exist` | The name is gone. Domains do expire, so one now and then is normal. It is retired (never used again) and does not count as a failure, as long as another name in the same run was found |
-| `SLOW (resolved …)` | The first try took too long and the second one worked. Not a failure |
-| `truncated, not judged` | The answer was too big for one network packet and arrived cut short. It counts neither as passed nor as failed |
-| `NO ANSWER` | No answer, even after trying again |
-| `RESOLVER PROBLEM` | The resolver answered, but with an error such as `SERVFAIL` or `REFUSED`, or with an answer that cannot be read (`MALFORMED`) |
+| `OK` | An address for the name |
+| `NODATA (no A record)` | The name exists but has no IPv4 address |
+| `does not exist` | The resolver says there is no such name. Domains do expire, so one now and then is normal. The name is retired (never used again) and does not count as a failure, as long as another name in the same run was found |
+| `SLOW (resolved …)` | Nothing on the first try in the time allowed, an answer on a later one. Not a failure |
+| `truncated, not judged` | An answer too big for one network packet, which arrived cut short. It counts neither as passed nor as failed |
+| `NO ANSWER` | Nothing, even after trying again |
+| `RESOLVER PROBLEM` | An error such as `SERVFAIL` or `REFUSED`, or an answer that cannot be read (`MALFORMED`). The cause can be the resolver, something behind it, or the domain itself |
 
-`[AD]` means the resolver says it verified the answer with DNSSEC, a system of signatures. Many domains are not signed, so its absence is normal. The time is how long the answer took: tens to hundreds of milliseconds are usual for a name nobody has asked for lately.
+`[AD]` means the resolver says it checked the answer with DNSSEC, a system of signatures. Many domains are not signed, so its absence is normal. The time is how long the answer took: tens to hundreds of milliseconds are usual for a name nobody has asked for lately, and a few milliseconds suggest that the answer came out of a cache.
 
-One failed name among several good ones usually means that domain has a problem of its own. Run it again. If most names fail in every run, the resolver or its connection has the problem.
+The last line counts the lines above it. One failed name among several good ones is often a matter of that domain alone. The same kind of failure for most names, in run after run, points to the resolver or what is behind it.
 
-If the resolver says of every single name that it does not exist, the run is a failure and no name is retired: it is probably giving that answer to everything. With `--count 1` this also happens when the one name drawn really is gone, so run it again before you worry.
+If the resolver says of every single name that it does not exist, the run counts as a failure and no name is retired, because it is probably giving that answer to everything. With `--count 1` this also happens when the one name drawn really is gone.
 
 When an answer takes longer than about 2 seconds, a line says what the tool is waiting for, and it is repeated every 5 seconds:
 
 ```
-  ... waiting for resolver '192.168.1.1' to answer for 'garden-tools.example': try 1 of 2, 2 s so far, gives up after 10 s
+  ... waiting for resolver '192.168.1.1' to answer for 'garden-tools.example': try 1 of 2, 2 s so far, this try ends after 10 s and another one follows
 ```
 
 With a resolver that does not answer at all, a run takes about two minutes, because each question is given 10 seconds and each name is tried twice. `--timeout 2` makes that shorter. You can stop a run at any time with Ctrl+C. The names it has already asked for are recorded as used, and the run is not counted.
 
-## If it says "local stub"
+## Why it picks unusual names
 
-Many Linux systems run a small helper on your own computer, at an address such as `127.0.0.53`, which passes questions on. The tool then warns that it is testing that helper. To test the resolver in your router, give its address. On Linux this shows it, after the word `via`:
+Every time you open a website, something has to turn its name into an address. That is the job of a DNS resolver, usually in your router or at your internet provider. To save time, resolvers keep the answers they have already found, often for hours. So do your browser, your operating system and other devices along the way.
+
+That memory (the "cache") gets in the way when you test. You look up a well-known site and get an address, but the answer may have been stored this morning, and the connection behind the resolver may have been broken since. The opposite happens too: you repair something, and an old stored failure is still being handed out.
+
+This tool keeps its own collection of about 250,000 real domain names from the middle of a public ranking: not so popular that someone in your house is likely to have just visited them, not so obscure that most are gone. The questions go straight to the resolver, past the caches of your browser and operating system.
+
+Several names are asked in each run, because any one of them might happen to be in a cache somewhere along the way. It is unlikely that all of them are. A name that has been used is not used again until the whole collection has been gone through.
+
+## Requirements
+
+| Requirement | Details |
+|---|---|
+| Python | 3.6 or newer, judged from the language and library features the script uses. The tests have been run with 3.10 to 3.13. Nothing else has to be installed |
+| System | Written for Linux and other Unix-like systems (macOS and FreeBSD not yet tried). On Windows it is meant to be run inside WSL |
+| Network | Internet access for `init`, which downloads the list of names, and permission to send DNS queries (UDP port 53) to the resolver |
+
+No administrator rights are needed to run it.
+
+The checksum file comes with each release. It shows that the download arrived undamaged, not who made it. To update, download and move the newer release into place in the same way. Your collection of names is kept.
+
+In a script, build the collection of names beforehand, because the question about the download is only asked at a terminal:
 
 ```
-ip route show default
+dns-e2e-check init
 ```
 
-Then, with that address in place of `192.168.1.1`:
+One download lasts for years of runs, so you will seldom need `init` again.
+
+## When the resolver is on your own computer
+
+Many Linux systems run a small resolver on the computer itself, at an address such as `127.0.0.53`, which passes questions on. Asking it is a real test, since it is what the programs on your computer use. A note says so, and where the system keeps a list of the resolvers behind it (systemd-resolved does), the note names them and shows the command that asks the first of them directly:
 
 ```
-dns-e2e-check --resolver 192.168.1.1
+Note: '127.0.0.53' is a resolver on this computer. Asking it is a real test: it is
+what the programs on this computer use. The resolvers behind it, from
+'/run/systemd/resolve/resolv.conf':
+  '192.168.1.1', '192.168.1.2'
+To ask the first of them directly:
+  /usr/local/bin/dns-e2e-check --resolver 192.168.1.1
 ```
+
+Comparing the two runs shows whether a difference lies in the small resolver or behind it.
 
 ## Commands and options
 
 | Command | What it does |
 |---|---|
-| `dns-e2e-check init` | Downloads the list and builds the collection. With `--force` it builds a new one in place of the old. If the new list cannot be fetched or has no usable names, the old collection is kept |
-| `dns-e2e-check run` | One test. This is what happens when you give no command |
+| `dns-e2e-check init` | Downloads the list and builds the collection. With `--force` it builds a new one in place of the old. If the new list cannot be fetched, is damaged or has no usable names, the old collection is kept |
+| `dns-e2e-check run` | One run. This is what happens when you give no command |
 | `dns-e2e-check stats` | Shows the date of the list, how many names are left, how many were dead, and the last five runs |
 | `dns-e2e-check reset` | Marks all names as unused again, except the dead ones |
 
 | Option | What it does |
 |---|---|
-| `--resolver ADDRESS` | The resolver to test: an IPv4 address, an IPv6 address (`fe80::1%eth0` for one that needs its network interface named), or a host name. Without it, the first one in `/etc/resolv.conf` |
-| `--count N` | How many names to test in a run, from 0 to 250000 (5). With 0, only the two controls run |
+| `--resolver ADDRESS` | The resolver to ask: an IPv4 address, an IPv6 address (`fe80::1%eth0` for one that needs its network interface named), or a host name. Without it, the first one in `/etc/resolv.conf` |
+| `--count N` | How many names to ask for in a run, from 0 to 250000 (5). With 0, only the two controls run |
 | `--timeout SECONDS` | How long to wait for each answer, up to 3600 (10). Raise it on a slow connection |
 | `--retries N` | How often to ask again after no answer (1) |
 | `--db FILE` | Another file for the collection |
 | `--force` | With `init`: replace an existing collection |
 | `--version` | Shows the version |
 
-For use in scripts, the exit status is 0 when nothing failed, 1 when something failed or the test could not be run, 2 for an option or value it cannot use, and 130 when it was stopped with Ctrl+C.
+For use in scripts, the exit status is 0 when nothing failed, 1 when something failed or the run could not be made, 2 for an option or value it cannot use, and 130 when it was stopped with Ctrl+C.
 
 ## Where it keeps its data
 
-Everything is in one file in your home folder, `~/.dns-e2e-check.sqlite3`: the names, which have been used, and the results of past runs. Nothing is sent anywhere apart from the download in `init`, which names this program and its version, and the DNS questions themselves. When all names have been used, it says so and starts over; at five names a run that takes about 50,000 runs.
+Everything is in one file, `~/.local/share/dns-e2e-check/corpus.sqlite3`: the names, which have been used, and the results of past runs. If the variable `XDG_DATA_HOME` holds an absolute path, the folder `dns-e2e-check` is made there instead. `dns-e2e-check stats` shows the exact place.
 
-To remove the tool, delete that file and the script:
+The download in `init` names this program and its version to the server (`dns-e2e-check/` and the version, as its user agent). Apart from that download and the DNS questions themselves, nothing is sent anywhere. When all names have been used, it says so and starts over. At five names a run, that takes about 50,000 runs.
+
+To remove the tool, delete its folder and the script:
 
 ```
-rm ~/.dns-e2e-check.sqlite3
+rm -r ~/.local/share/dns-e2e-check
 sudo rm /usr/local/bin/dns-e2e-check
 ```
 
+### If you used a copy from before the first release
+
+Those copies kept their data in `~/.dns-e2e-check.sqlite3`: move that file to the place above, or run `init` again and delete it.
+
 ## Where the names come from
 
-The names are ranks 250,001 to 500,000 of the [Tranco list](https://tranco-list.eu/), a public ranking of the million most popular domains. The list is not part of this repository; `init` downloads it from there. They are other people's real domains, picked by rank alone. Looking up a name does not visit the site.
+The names are ranks 250,001 to 500,000 of the Tranco list (https://tranco-list.eu/), a public ranking of a million popular domains. `init` downloads the list to your own computer. It is not shipped with this project. The names are other people's real domains, picked by rank alone. Looking up a name does not visit the site.
 
-**[TO FILL IN BEFORE PUBLISHING: attribution of the Tranco list, in the wording its terms ask for]**
+The authors of the list ask that their publication be cited:
+
+> Victor Le Pochat, Tom Van Goethem, Samaneh Tajalizadehkhoob, Maciej Korczyński and Wouter Joosen, "Tranco: A Research-Oriented Top Sites Ranking Hardened Against Manipulation", Network and Distributed System Security Symposium (NDSS) 2019, https://doi.org/10.14722/ndss.2019.23386
 
 ## Limits
 
-- **The past is not known to it.** It knows which names it has asked for itself, not what others on your network looked up. That one of them asked for the same name shortly before is very unlikely, not impossible.
-- **A resolver may stand behind another one.** If yours passes questions on to a large public resolver, that one may have an answer in its cache. The test then shows that the way to it works.
+- **It cannot see into a cache.** It knows which names it has asked for itself, not what others on your network looked up. That one of them asked for the same name shortly before is unlikely, not impossible.
+- **A resolver may stand behind another one.** If yours passes questions on to a large public resolver, many other people share that one's cache. A name from the middle of the list is probably not in it, but that is not certain, which is why a run asks for several. The random `.com` control is the lookup that nearly always goes the whole way.
 - **Your router may answer in place of the resolver you name.** Some routers redirect all DNS traffic to themselves. `--resolver 9.9.9.9` is then answered by the router, and nothing in the answer shows it.
-- **UDP only.** It does not test DNS over TCP, TLS or HTTPS. An answer that is too big for one UDP packet is reported as truncated and not asked for again over TCP. The resolver may use those itself for its own questions.
+- **UDP only.** It does not ask over TCP, TLS or HTTPS, though the resolver may use those itself for its own questions. An answer that is too big for one UDP packet is reported as truncated and not asked for again over TCP.
 - **It asks for IPv4 addresses only.** The resolver itself may have an IPv4 or an IPv6 address, but the names are not asked for their IPv6 addresses.
 - **Blocked names can look fine.** An ad-blocking resolver that answers with a stand-in address such as `0.0.0.0` gets an `OK` for that name.
 - **A browser can go its own way.** Some browsers send their questions to a DNS service of their own, whatever your resolver does.
 
 ## Other tools
 
-**[TO FILL IN BEFORE PUBLISHING, OR REMOVE THIS SECTION: comparison with other tools]**
+We found no other tool that combines these: names that are unlikely to be cached, no early reuse of a name, two controls, and a short readable result (searched December 2026). These come near it, or do something related:
+
+- **Random labels** in front of a domain are a common way to get past a cache. dnsdiag (`--cache-miss`), flamethrower and browser checks such as dnscheck.tools, which test names under their own zone, use them.
+- **dnsbulktest** from PowerDNS, given a slice of the same list, sends real, rarely asked names and reports counts and timings.
+- **Benchmarks** in the style of GRC's DNS Benchmark force uncached lookups to rank resolvers by speed.
+- **resolvr** checks the system resolver with a fixed set of popular names and compares it with a reference resolver.
 
 ## Running the tests
 
-The tests need Python 3 and nothing beyond its standard library. They run the script against a stand-in resolver on `127.0.0.1` and a small list made for the purpose, in temporary folders. They send nothing to the internet and leave your own collection alone.
+The tests need Python 3 and nothing beyond its standard library, and a system with pseudo-terminals, such as Linux. They run the script against a stand-in resolver on `127.0.0.1` and a small list made for the purpose, in temporary folders. They send nothing to the internet and leave your own collection alone.
 
 From the top of the repository:
 
