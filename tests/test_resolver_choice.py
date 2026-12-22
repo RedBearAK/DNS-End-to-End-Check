@@ -91,7 +91,7 @@ class ChoosingTheResolver(RunWithResolvConf):
                 done = self.run_with(content)
                 self.assertEqual(done.returncode, 1)
                 self.assertIn("No nameserver found in", done.stderr)
-                self.assertIn("Use --resolver.", done.stderr)
+                self.assertIn("--resolver ADDRESS", done.stderr)
 
 
 class OtherEncodings(ScriptCase):
@@ -273,6 +273,18 @@ class ResolverOnThisComputer(RunWithResolvConf):
         program = self.load()
         self.assertEqual(program.local_note(program.find_resolver("192.0.2.9"),
                                             program.RESOLV_CONF, self.database), [])
+
+
+class NoFileToTakeAResolverFrom(RunWithResolvConf):
+
+    def test_message_names_the_file_and_the_way_out(self):
+        for content in (None, "options edns0\n"):
+            with self.subTest(content=content):
+                done = self.run_with(content)
+                self.assertEqual(done.returncode, 1)
+                self.assertEqual(
+                    done.stderr, "No nameserver found in '%s'. Give the address of the "
+                    "resolver to ask with\n--resolver ADDRESS.\n" % self.resolv_conf)
 
 
 if __name__ == "__main__":

@@ -668,7 +668,8 @@ def test_run(args, conn, asked):
     if resolver is None:
         found = system_resolvers()
         if not found:
-            print("No nameserver found in '%s'. Use --resolver." % RESOLV_CONF,
+            print("No nameserver found in '%s'. Give the address of the resolver to "
+                  "ask with\n--resolver ADDRESS." % RESOLV_CONF,
                   file=sys.stderr)
             return 1
         resolver, source = found[0], RESOLV_CONF
