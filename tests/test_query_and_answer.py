@@ -11,8 +11,8 @@ import struct
 import time
 import unittest
 
-from e2e_support import (NOERROR, NXDOMAIN, REFUSED, SERVFAIL, ScriptCase,
-                         address_record, alias_record, reply_to,
+from e2e_support import (NOERROR, NXDOMAIN, READ_LIMIT, REFUSED, SERVFAIL,
+                         ScriptCase, address_record, alias_record, reply_to,
                          typed_record, wire_name)
 
 NAME = "shop.weather-station.example"
@@ -215,6 +215,7 @@ class BrokenAnswers(AnswerCase):
             back = struct.pack(">H", 0xC000 | len(packet))
             return reply_to(packet, records=[
                 address_record("192.0.2.43", b"\x03www" + onward + back)])
+        self.limit_time(READ_LIMIT)
         self.assertMalformed(to_itself)
         self.assertMalformed(in_a_circle)
 

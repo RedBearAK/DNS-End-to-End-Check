@@ -17,8 +17,8 @@ import zipfile
 from contextlib import closing
 from unittest import mock
 
-from e2e_support import (NXDOMAIN, ScriptCase, StandInSite, address_record,
-                         question_name, reply_to, write_list)
+from e2e_support import (NXDOMAIN, READ_LIMIT, ScriptCase, StandInSite,
+                         address_record, question_name, reply_to, write_list)
 
 ENDINGS = ("com", "net", "co.uk", "xn--p1ai", "io")
 
@@ -532,6 +532,7 @@ class FoldersForTheDatabase(CorpusCase):
 
     def test_making_a_folder_always_ends(self):
         program = self.load()
+        self.limit_time(READ_LIMIT)
         with mock.patch.object(program.os.path, "isdir", return_value=False), \
                 mock.patch.object(program.os, "mkdir", side_effect=OSError("no")):
             for path in ("", "/", "rel/ative", "//", "/deep/er/still"):

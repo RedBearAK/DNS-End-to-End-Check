@@ -21,7 +21,7 @@ import unittest
 from contextlib import closing
 from unittest import mock
 
-from e2e_support import (NOERROR, NXDOMAIN, SCRIPT, SERVFAIL, ScriptCase,
+from e2e_support import (NOERROR, NXDOMAIN, READ_LIMIT, SCRIPT, SERVFAIL, ScriptCase,
                          address_record, alias_record, question_name, reply_to, write_list)
 
 SITES = {
@@ -370,9 +370,10 @@ class Waiting(RunCase):
         with self.started("run", "--resolver", "127.0.0.1", "--timeout", "40",
                           port=server.port) as process:
             seen = []
+            self.limit_time(READ_LIMIT)
             while not seen or "waiting" not in seen[-1]:
-                self.assertTrue(select.select([process.stdout], [], [], 20)[0], seen)
                 seen.append(process.stdout.readline().decode())
+                self.assertTrue(seen[-1], "the output ended: %r" % seen)
             self.assertIsNone(process.poll())
         self.assertIn("full chain", "".join(seen))
 
@@ -416,6 +417,7 @@ class StopCase(RunCase):
                 time.sleep(0.5)     # from the first change to the commit
                 act(process)
                 reader.execute("COMMIT")
+                self.limit_time(READ_LIMIT)
                 err = process.stderr.read()
                 return process.wait(timeout=20), err.decode()
 
@@ -797,6 +799,7 @@ class NamesUsedWhateverHappens(StopCase):
             self.assertTrue(reached.wait(timeout=20))
             process.stdout.close()
             go_on.set()
+            self.limit_time(READ_LIMIT)
             err = process.stderr.read()
             self.assertEqual(process.wait(timeout=20), 1)
         self.assertEqual(err, b"")

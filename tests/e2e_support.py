@@ -31,6 +31,8 @@ SCRIPT = os.path.join(os.path.dirname(HERE), "dns-e2e-check")
 NOERROR, FORMERR, SERVFAIL, NXDOMAIN, REFUSED = 0, 1, 2, 3, 5
 
 COMMAND_LIMIT = 60      # seconds any started command may take
+READ_LIMIT = 20         # seconds until something expected has to be there
+TEST_LIMIT = 240        # seconds for a whole test
 
 
 # ------------------------------------------------------------- DNS messages
@@ -136,6 +138,8 @@ class StandInSite:
         sent.update(headers)
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            timeout = READ_LIMIT        # for each read and write of the socket
+
             def do_GET(handler):
                 self.requests.append(list(handler.headers.items()))
                 handler.send_response_only(200)
@@ -170,10 +174,21 @@ def write_list(path, rows, member="top-1m.csv", method=zipfile.ZIP_DEFLATED):
         archive.writestr(member, text)
 
 
+class TookTooLong(AssertionError):
+    pass
+
+
 class ScriptCase(unittest.TestCase):
-    """A test with its own folder, used as home folder by the script."""
+    """A test with its own folder, used as home folder by the script.
+
+    It has a time limit, so that one that would wait or loop for ever fails.
+    """
 
     def setUp(self):
+        usual = signal.signal(signal.SIGALRM, self.too_long)
+        self.addCleanup(signal.signal, signal.SIGALRM, usual)
+        self.addCleanup(signal.setitimer, signal.ITIMER_REAL, 0)
+        self.limit_time(TEST_LIMIT)
         self.folder = tempfile.mkdtemp(prefix="dns-e2e-test-")
         self.addCleanup(shutil.rmtree, self.folder)
         self.resolv_conf = self.path("resolv.conf")
@@ -183,6 +198,14 @@ class ScriptCase(unittest.TestCase):
         self.script_changes = []
         self.variables = {}         # more environment for the commands
         self.database = self.path(".local/share/dns-e2e-check/corpus.sqlite3")
+
+    def limit_time(self, most):
+        """Let the test fail after MOST seconds from now, whatever it is doing."""
+        # Repeated, because a subTest takes the first one and goes on.
+        signal.setitimer(signal.ITIMER_REAL, most, 5)
+
+    def too_long(self, number, frame):
+        raise TookTooLong("the time limit of the test is over")
 
     def path(self, name):
         return os.path.join(self.folder, name)
