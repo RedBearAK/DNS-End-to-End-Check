@@ -82,14 +82,14 @@ Then the names from the collection:
 | `does not exist` | The resolver says there is no such name. Domains do expire, so one now and then is normal. The name is retired (never used again) and does not count as a failure, as long as another name in the same run was found, before it or after it (a `BLOCKED?` name does not count as found) |
 | `BLOCKED? 0.0.0.0` | An address that no website elsewhere can have: `0.0.0.0`, or one that starts with `127.`. It counts neither as passed nor as failed |
 | `SLOW (resolved …)` | Nothing on the first try in the time allowed, an answer on a later one. Not a failure |
-| `truncated, not judged` | An answer too big for one network packet, which arrived cut short. It counts neither as passed nor as failed |
+| `truncated, not judged (over TCP: …)` | An answer too big for one packet of the usual kind (UDP), which arrived cut short. The tool then asked once more over TCP, which has room for long answers, and that did not work either, for the reason given. It counts neither as passed nor as failed |
 | `NO ANSWER` | Nothing, even after trying again |
 | `ERROR ANSWER` | An error such as `SERVFAIL` or `REFUSED`, or an answer that cannot be read (`MALFORMED`). The cause can be the resolver, something behind it (its upstream), or the domain's own servers |
 | `could not be sent` | Your computer could not send the question (`NOT SENT`), for example because it has no network connection |
 | `nothing answers DNS there` | Your computer was told that nothing is listening for DNS questions at the resolver's address (`NO SERVER`) |
 | `the wait was cut off` | The question was sent, and then the system reported a network error instead of an answer (`CUT OFF`) |
 
-`[AD]` means the resolver says it checked the answer with DNSSEC, a system of signatures. Many domains are not signed, so its absence is normal. The time is how long the answer took: tens to hundreds of milliseconds are usual for a name nobody has asked for lately, and a few milliseconds suggest that the answer came out of a cache.
+`[AD]` means the resolver says it checked the answer with DNSSEC, a system of signatures. Many domains are not signed, so its absence is normal. `[TCP]` means the answer was too big for UDP and was fetched over TCP; it counts like any other, and its time covers both questions. The time is how long the answer took: tens to hundreds of milliseconds are usual for a name nobody has asked for lately, and a few milliseconds suggest that the answer came out of a cache.
 
 Resolvers that block advertising or harmful sites often answer with such a stand-in address, which is what `BLOCKED?` is about. The question mark is there because the owner of a name can also have set that address. Such names are counted by themselves at the end of the last line (`blocked?: 1`), and they are not retired.
 
@@ -99,7 +99,7 @@ The last line counts the lines above it. One failed name among several good ones
 
 If the resolver says of every single name that it does not exist, the run counts as a failure and no name is retired, because it is probably giving that answer to everything. With `--count 1` this also happens when the one name drawn really is gone.
 
-When an answer takes longer than about 2 seconds, a line says what the tool is waiting for, and it is repeated every 5 seconds:
+When an answer takes longer than about 2 seconds, a line says what the tool is waiting for, and it is repeated every 5 seconds (for a question asked again over TCP it says `once more, over TCP`):
 
 ```
   ... waiting for resolver '192.168.1.1' to answer for 'garden-tools.example': try 1 of 2, 2 s so far, this try ends after 10 s and another one follows
@@ -125,7 +125,7 @@ Several names are asked in each run, because any one of them might happen to be 
 |---|---|
 | Python | 3.6 or newer, judged from the language and library features the script uses. The tests have been run with 3.10 to 3.13. Nothing else has to be installed |
 | System | Written for Linux and other Unix-like systems (macOS and FreeBSD not yet tried). On Windows it is meant to be run inside WSL |
-| Network | Internet access for `init`, which downloads the list of names, and permission to send DNS queries (UDP port 53) to the resolver |
+| Network | Internet access for `init`, which downloads the list of names, and permission to send DNS queries to the resolver (UDP port 53, and TCP port 53 for the answers that are too big for UDP) |
 
 No administrator rights are needed to run it.
 
@@ -213,7 +213,7 @@ The authors of the list ask that their publication be cited:
 - **It cannot see into a cache.** It knows which names it has asked for itself, not what others on your network looked up. That one of them asked for the same name shortly before is unlikely, not impossible.
 - **A resolver may stand behind another one.** If yours passes questions on to a large public resolver, many other people share that one's cache. A name from the middle of the list is probably not in it, but that is not certain, which is why a run asks for several. The random `.com` control is the lookup that nearly always goes the whole way.
 - **Your router may answer in place of the resolver you name.** Some routers redirect all DNS traffic to themselves. `--resolver 9.9.9.9` is then answered by the router, and nothing in the answer shows it.
-- **UDP only.** It does not ask over TCP, TLS or HTTPS, though the resolver may use those itself for its own questions. An answer that is too big for one UDP packet is reported as truncated and not asked for again over TCP.
+- **UDP first, TCP only when needed.** It asks over TCP only for an answer that was too big for one UDP packet, and only once. It never asks over TLS or HTTPS, though the resolver may use those itself for its own questions.
 - **It asks for IPv4 addresses only.** The resolver itself may have an IPv4 or an IPv6 address, but the names are not asked for their IPv6 addresses.
 - **Blocked names can look fine.** A resolver that answers with `0.0.0.0` or an address starting with `127.` gets a `BLOCKED?` for that name. One that answers with the address of a page of its own gets an `OK`.
 - **Blocked names can look gone.** Some filtering resolvers answer "does not exist" for a name they block. It then looks like an expired one, and is retired from the collection when another name in the same run resolved.

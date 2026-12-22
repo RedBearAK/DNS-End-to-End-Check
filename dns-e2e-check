@@ -42,7 +42,8 @@ Design notes
 
 * Queries are raw DNS over UDP via sockets — no dnspython, no dig, no
   bind-utils dependency. Reports the exact rcode and the AD (DNSSEC
-  Authenticated Data) flag.
+  Authenticated Data) flag. An answer that was cut short to fit into a UDP
+  packet is asked for once more over TCP.
 
 * No control resolver is used. Where a router redirects port 53, querying an
   external resolver directly is transparently answered by the local one
@@ -64,8 +65,9 @@ Design notes
                         -> the system reported an error in place of an answer:
                            before the question went out, because nothing listens
                            at the address, or during the wait. A failure.
-      TRUNCATED         -> the answer was too big for one UDP packet. Neither
-                           passed nor failed; there is no second try over TCP.
+      TRUNCATED         -> the answer was too big for one UDP packet, and the
+                           second try over TCP brought none either. Neither passed
+                           nor failed.
 
 Usage
 -----
@@ -86,10 +88,12 @@ Common options:
 """
 
 import argparse
+import errno
 import ipaddress
 import os
 import random
 import re
+import select
 import shlex
 import signal
 import socket
@@ -311,31 +315,108 @@ class WaitNote:
         self.current, self.tries = 1, tries
         self.due = time.monotonic() + NOTE_AFTER
 
-    def say(self, waited):
+    def say(self, waited, over_tcp=False):
         end = ("this try ends after %g s and another one follows"
                if self.current < self.tries else "this last try ends after %g s")
-        print("  ... waiting for resolver '%s' to answer for '%s': try %d of %d, "
+        print("  ... waiting for resolver '%s' to answer for '%s': %s, "
               "%.0f s so far, %s"
-              % (self.server.text, self.name, self.current, self.tries, waited,
-                 end % self.timeout), flush=True)
+              % (self.server.text, self.name, "once more, over TCP" if over_tcp
+                 else "try %d of %d" % (self.current, self.tries), waited,
+                 ("this ends after %g s" if over_tcp else end) % self.timeout), flush=True)
         self.due = time.monotonic() + NOTE_EVERY
 
+    def pause(self, started, over_tcp=False):
+        """How long the try that STARTED then may wait before this is called again.
 
-def outcome(status, ms, rcode=None, addresses=(), ad=False, problem=None, instead=""):
+        Says the line when it is due. socket.timeout when the time of the try is over:
+        it covers the whole wait, not each part that arrives.
+        """
+        left = started + self.timeout - time.monotonic()
+        if left <= 0:
+            raise socket.timeout()
+        if time.monotonic() >= self.due:
+            self.say(time.monotonic() - started, over_tcp)
+        return max(0.001, min(left, self.due - time.monotonic()))
+
+
+def outcome(status, ms, rcode=None, addresses=(), ad=False, problem=None, instead="",
+            tcp_problem=""):
     """The result of a query. ANSWERS counts the addresses; INSTEAD says what came
     when there was none. STAND_IN is the first one when none of them can be that of
     a site elsewhere. PROBLEM is set when it did not get an answer for a reason of
-    its own, in words for the list of failures."""
+    its own, in words for the list of failures. TCP_PROBLEM says why asking again over
+    TCP did not help; OVER_TCP, which the caller sets, that it did."""
     unreal = [one for one in addresses if one == "0.0.0.0" or one.startswith("127.")]
     return {"status": status, "ms": ms, "rcode": rcode, "answers": len(addresses),
             "stand_in": unreal[0] if unreal and len(unreal) == len(addresses) else "",
-            "ad": ad, "problem": problem, "instead": instead}
+            "ad": ad, "problem": problem, "instead": instead,
+            "tcp_problem": tcp_problem, "over_tcp": False}
+
+
+def read_reply(data, packet, ms):
+    """The result that DATA, a reply to the query PACKET, brings after MS."""
+    _, rflags, _, ancount, _, _ = struct.unpack(">HHHHHH", data[:12])
+    rcode = rflags & 0x000F
+    if rflags & 0x0200 and rcode in (0, 3):
+        # TC flag: the answer did not fit, so what is missing is not known.
+        return outcome("TRUNCATED", ms)
+    addresses, instead = [], ""
+    if ancount and not rflags & 0x0200:
+        try:
+            addresses, instead = read_answers(data, len(packet), ancount)
+        except ValueError:
+            return outcome("MALFORMED", ms)
+    return outcome(RCODES.get(rcode, "RCODE%d" % rcode), ms, rcode, addresses,
+                   bool(rflags & 0x0020), instead=instead)
+
+
+def ask_over_tcp(packet, server, note):
+    """Send the query PACKET to SERVER once more, over TCP. Returns the reply.
+
+    OSError or ValueError when none came in the time NOTE gives to a try. Over TCP
+    two bytes with its length go before each message, so none is over 65,535 bytes.
+    """
+    started = time.monotonic()
+    with socket.socket(server.family, socket.SOCK_STREAM) as sock:
+        def ready(to_write):
+            """Wait until SOCK can be written to, or read from."""
+            wanted = [sock] if to_write else []
+            while not any(select.select([] if to_write else [sock], wanted, [],
+                                        note.pause(started, over_tcp=True))):
+                pass
+
+        def read(size):
+            data = b""
+            while len(data) < size:
+                ready(to_write=False)
+                part = sock.recv(size - len(data))
+                if not part:
+                    raise ValueError("the connection was closed too early")
+                data += part
+            return data
+
+        sock.setblocking(False)
+        state = sock.connect_ex(server.address)
+        if state == errno.EINPROGRESS:
+            ready(to_write=True)
+            state = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+        if state:
+            raise OSError(state, os.strerror(state))
+        unsent = struct.pack(">H", len(packet)) + packet
+        while unsent:
+            ready(to_write=True)
+            unsent = unsent[sock.send(unsent):]
+        data = read(struct.unpack(">H", read(2))[0])
+    if not is_reply_to(data, packet):
+        raise ValueError("what came is no answer to this question")
+    return data
 
 
 def dns_query(name, server, timeout=5.0, qtype=1, note=None):
     """Send a single A query over UDP to the Resolver SERVER. Returns a dict.
 
-    Sets RD (recursion desired) and AD (request DNSSEC validation status).
+    Sets RD (recursion desired) and AD (request DNSSEC validation status). When the
+    answer is cut short, the question goes out once more over TCP.
     """
     txid = random.randint(0, 0xFFFF)
     flags = 0x0120  # RD + AD
@@ -354,13 +435,7 @@ def dns_query(name, server, timeout=5.0, qtype=1, note=None):
         sock.send(packet)
         sent = True
         while True:
-            # The timeout covers the whole wait, not each stray datagram.
-            left = started + timeout - time.monotonic()
-            if left <= 0:
-                raise socket.timeout()
-            if time.monotonic() >= note.due:
-                note.say(time.monotonic() - started)
-            sock.settimeout(max(0.001, min(left, note.due - time.monotonic())))
+            sock.settimeout(note.pause(started))
             try:
                 data = sock.recv(65535)
             except socket.timeout:
@@ -382,19 +457,21 @@ def dns_query(name, server, timeout=5.0, qtype=1, note=None):
         if sock:
             sock.close()
 
-    _, rflags, _, ancount, _, _ = struct.unpack(">HHHHHH", data[:12])
-    rcode = rflags & 0x000F
-    if rflags & 0x0200 and rcode in (0, 3):
-        # TC flag: the answer did not fit, so what is missing is not known.
-        return outcome("TRUNCATED", elapsed)
-    addresses, instead = [], ""
-    if ancount and not rflags & 0x0200:
-        try:
-            addresses, instead = read_answers(data, len(packet), ancount)
-        except ValueError:
-            return outcome("MALFORMED", elapsed)
-    return outcome(RCODES.get(rcode, "RCODE%d" % rcode), elapsed, rcode, addresses,
-                   bool(rflags & 0x0020), instead=instead)
+    result = read_reply(data, packet, elapsed)
+    if result["status"] != "TRUNCATED":
+        return result
+    try:
+        data = ask_over_tcp(packet, server, note)
+        whole = read_reply(data, packet, (time.monotonic() - started) * 1000.0)
+        if whole["status"] == "TRUNCATED":
+            raise ValueError("the answer there was cut short too")
+    except socket.timeout:
+        return outcome("TRUNCATED", elapsed, tcp_problem="no answer in %g s" % note.timeout)
+    except (OSError, ValueError) as exc:
+        return outcome("TRUNCATED", elapsed,
+                       tcp_problem=getattr(exc, "strerror", None) or str(exc))
+    whole["over_tcp"] = True
+    return whole
 
 
 def system_resolvers(path=RESOLV_CONF):
@@ -995,8 +1072,16 @@ PROBLEM_LABELS = {
 
 
 def control_note(which, result):
-    return "%s control%s" % (which, ": " + result["problem"] if result["problem"]
-                             else " returned " + result["status"])
+    if result["problem"]:
+        return "%s control: %s" % (which, result["problem"])
+    return "%s control returned %s%s" % (
+        which, result["status"], " (asked again over TCP: %s)" % result["tcp_problem"]
+        if result["tcp_problem"] else "")
+
+
+def marks(result):
+    """What stands behind a verdict: checked with DNSSEC, and answered over TCP."""
+    return ("  [AD]" if result["ad"] else "") + ("  [TCP]" if result["over_tcp"] else "")
 
 
 def test_run(args, conn):
@@ -1043,8 +1128,9 @@ def test_run(args, conn):
     name = "%s.invalid" % random_label(16)
     r = dns_query(name, server, args.timeout)
     ok = r["rcode"] == 3
-    print("[control] resolver alive   %-9s %7.1f ms  %s"
-          % (r["status"], r["ms"], "OK" if ok else "UNEXPECTED"))
+    print("[control] resolver alive   %-9s %7.1f ms  %s%s"
+          % (r["status"], r["ms"], "OK" if ok else "UNEXPECTED",
+             "  [TCP]" if r["over_tcp"] else ""))
     if not ok:
         notes.append(control_note("liveness", r))
         timed_out = r["status"] == "TIMEOUT"
@@ -1057,8 +1143,7 @@ def test_run(args, conn):
     r = dns_query(name, server, args.timeout)
     ok = r["rcode"] == 3
     print("[control] full chain       %-9s %7.1f ms  %s%s"
-          % (r["status"], r["ms"], "OK" if ok else "UNEXPECTED",
-             "  [AD]" if r["ad"] else ""))
+          % (r["status"], r["ms"], "OK" if ok else "UNEXPECTED", marks(r)))
     if not ok:
         notes.append(control_note("chain", r))
         timed_out = timed_out or r["status"] == "TIMEOUT"
@@ -1076,7 +1161,6 @@ def test_run(args, conn):
     dead = []       # said not to exist, and not retired
     for row in rows:
         r = query_with_retry(row["name"], server, args.timeout, args.retries)
-        flag = "  [AD]" if r["ad"] else ""
         mark_used = True
         timed_out = timed_out or r["first_timeout"]
 
@@ -1092,7 +1176,8 @@ def test_run(args, conn):
             notes.append("'%s' -> %s" % (row["name"], r["problem"]))
             mark_used = False
         elif r["status"] == "TRUNCATED":
-            verdict, truncated = "truncated, not judged", truncated + 1
+            verdict = "truncated, not judged (over TCP: %s)" % r["tcp_problem"]
+            truncated += 1
         elif r["rcode"] == 3:
             # Believed only when another name resolves, before or after it.
             verdict = "does not exist"
@@ -1130,7 +1215,7 @@ def test_run(args, conn):
 
         tries = "" if r["attempts"] == 1 else "  (x%d)" % r["attempts"]
         print("  %-38s %-9s %7.1f ms  %s%s%s"
-              % (shortened(row["name"], 38), r["status"], r["ms"], verdict, flag, tries))
+              % (shortened(row["name"], 38), r["status"], r["ms"], verdict, marks(r), tries))
 
     passed += resolved
     failed_names = failed - failed_controls
@@ -1160,8 +1245,9 @@ def test_run(args, conn):
                  ("   blocked?: %d" % blocked) if blocked else ""), flush=True)
     if truncated:
         print("\nTruncated: the resolver did answer, but the answer was too big for one\n"
-              "UDP packet and arrived cut short. This tool does not ask again over\n"
-              "TCP, so such a name counts neither as passed nor as failed.")
+              "UDP packet and arrived cut short. Asking once more over TCP, which has\n"
+              "room for it, did not work. The line of the name says why. Such a name\n"
+              "counts neither as passed nor as failed.")
     if slow and not failed:
         print("\nSlow answers are not failures: the resolution completed, it just\n"
               "took longer than --timeout %gs. Expected on high-latency links\n"

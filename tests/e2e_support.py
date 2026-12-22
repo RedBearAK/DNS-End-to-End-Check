@@ -126,6 +126,59 @@ class StandInResolver:
             raise AssertionError("stand-in resolver: %r" % self.problems)
 
 
+class StandInTcp:
+    """The TCP side of a stand-in resolver, on the same port as its UDP side.
+
+    ANSWER is called with the query and its number (from 1) and gives the bytes to
+    send, length and all: a list of parts, sent 0.1 s apart. After them the connection
+    is closed, unless the last part is None; then it stays open, in silence.
+    """
+
+    def __init__(self, port, answer, family=socket.AF_INET):
+        self.answer, self.asked, self.problems = answer, [], []
+        self.stopping = threading.Event()
+        self.sock = socket.socket(family, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1" if family == socket.AF_INET else "::1", port))
+        self.sock.listen(5)
+        self.sock.settimeout(0.1)
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
+
+    def serve(self):
+        while not self.stopping.is_set():
+            try:
+                connection = self.sock.accept()[0]
+            except socket.timeout:
+                continue
+            with connection:
+                connection.settimeout(READ_LIMIT)
+                try:
+                    self.talk(connection)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass                        # the script has gone away
+                except Exception as exc:        # reported by stop()
+                    self.problems.append(exc)
+
+    def talk(self, connection):
+        with connection.makefile("rb") as stream:
+            packet = stream.read(struct.unpack(">H", stream.read(2))[0])
+            self.asked.append(question_name(packet))
+            for part in self.answer(packet, len(self.asked)):
+                if part is None:
+                    stream.read(1)      # until the script closes its side
+                    return
+                connection.sendall(part)
+                self.stopping.wait(0.1)
+
+    def stop(self):
+        self.stopping.set()
+        self.thread.join(timeout=10)
+        self.sock.close()
+        if self.problems:
+            raise AssertionError("stand-in resolver, TCP: %r" % self.problems)
+
+
 class StandInSite:
     """A web server on 127.0.0.1 that gives BODY to every request.
 
@@ -228,6 +281,12 @@ class ScriptCase(unittest.TestCase):
         server = StandInResolver(answer, family)
         self.addCleanup(server.stop)
         return server
+
+    def tcp_side(self, server, answer, family=socket.AF_INET):
+        """Let the stand-in resolver SERVER give ANSWER over TCP."""
+        side = StandInTcp(server.port, answer, family)
+        self.addCleanup(side.stop)
+        return side
 
     def script_copy(self, port=9):
         """The script with its fixed places pointed into the test."""

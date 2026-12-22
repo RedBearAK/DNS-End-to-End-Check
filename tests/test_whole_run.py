@@ -313,7 +313,8 @@ class TruncatedAnswers(RunCase):
         done = self.cut_short(("plain-shop.example", "mail-only.example"))
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertEqual(self.line(done, "plain-shop"),
-                         "plain-shop.example TRUNCATED N ms truncated, not judged")
+                         "plain-shop.example TRUNCATED N ms truncated, not judged "
+                         "(over TCP: Connection refused)")
         self.assertEqual(self.line(done, "passed"),
                          "passed 5 failed 0 retired 0 truncated 2")
         self.assertIn("the answer was too big for one\n", done.stdout)
