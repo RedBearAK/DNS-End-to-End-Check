@@ -8,6 +8,7 @@ Nothing here uses the network beyond 127.0.0.1.
 """
 
 import contextlib
+import http.server
 import importlib.util
 import os
 import shutil
@@ -116,6 +117,42 @@ class StandInResolver:
             raise AssertionError("stand-in resolver: %r" % self.problems)
 
 
+class StandInSite:
+    """A web server on 127.0.0.1 that gives BODY to every request.
+
+    HEADERS replace the usual ones; a value of None leaves that one out.
+    """
+
+    def __init__(self, body, headers=()):
+        self.requests = []
+        sent = {"Content-Length": str(len(body))}
+        sent.update(headers)
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(handler):
+                self.requests.append(list(handler.headers.items()))
+                handler.send_response_only(200)
+                for name, value in sent.items():
+                    if value is not None:
+                        handler.send_header(name, value)
+                handler.end_headers()
+                try:
+                    handler.wfile.write(body)
+                except OSError:
+                    pass        # the script stopped reading
+
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.address = "http://127.0.0.1:%d/list.zip" % self.server.server_port
+        self.thread = threading.Thread(target=self.server.serve_forever,
+                                       kwargs={"poll_interval": 0.05}, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.server.shutdown()
+        self.thread.join(timeout=10)
+        self.server.server_close()
+
+
 # ------------------------------------------------------- script and folder
 
 def write_list(path, rows, member="top-1m.csv"):
@@ -134,6 +171,8 @@ class ScriptCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.folder)
         self.resolv_conf = self.path("resolv.conf")
         self.list_file = self.path("list.zip")
+        self.list_address = "file://" + self.list_file
+        self.script_changes = []
         self.database = self.path(".dns-e2e-check.sqlite3")
 
     def path(self, name):
@@ -158,8 +197,9 @@ class ScriptCase(unittest.TestCase):
                 ('RESOLV_CONF = "/etc/resolv.conf"',
                  "RESOLV_CONF = %r" % self.resolv_conf),
                 ('TRANCO_URL = "https://tranco-list.eu/top-1m.csv.zip"',
-                 "TRANCO_URL = %r" % ("file://" + self.list_file)),
-                ("DNS_PORT = 53", "DNS_PORT = %d" % port)):
+                 "TRANCO_URL = %r" % self.list_address),
+                ("DNS_PORT = 53", "DNS_PORT = %d" % port),
+                *self.script_changes):
             if text.count(old) != 1:
                 raise AssertionError("not found once in the script: %r" % old)
             text = text.replace(old, new)

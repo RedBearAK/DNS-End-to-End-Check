@@ -85,9 +85,10 @@ import zipfile
 import zlib
 from collections import namedtuple
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 from io import BytesIO
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 VERSION = "20261221.1"
 
@@ -96,9 +97,16 @@ DEFAULT_DB = os.path.expanduser("~/.dns-e2e-check.sqlite3")
 RESOLV_CONF = "/etc/resolv.conf"
 DNS_PORT = 53
 
+# What init accepts: the list is far smaller, so anything near this is not it.
+MAX_DOWNLOAD = 100 * 1024 * 1024
+MAX_UNPACKED = 500 * 1024 * 1024
+
 # A wait for an answer is announced after this many seconds, then repeatedly.
 NOTE_AFTER = 2.0
 NOTE_EVERY = 5.0
+
+# A download is given up when nothing arrives for this many seconds.
+DOWNLOAD_SILENCE = 120
 
 # Corpus slice: second quarter of the top-1M list.
 SLICE_START = 250_001
@@ -424,12 +432,56 @@ def now_iso():
 
 # ---------------------------------------------------------------- commands
 
+def mebibytes(size):
+    return "%.1f MiB" % (size / 1048576.0)
+
+
+def refuse_over(limit, size, what, about=""):
+    if size > limit:
+        raise ValueError("%s is %s%s, and at most %s are accepted"
+                         % (what, about, mebibytes(size), mebibytes(limit)))
+
+
+def download(url):
+    """Return what URL holds and its Last-Modified date in ISO form, or None."""
+    request = Request(url, headers={"User-Agent": "dns-e2e-check/" + VERSION})
+    parts, size = [], 0
+    due = time.monotonic() + NOTE_EVERY
+    with urlopen(request, timeout=DOWNLOAD_SILENCE) as resp:
+        announced = resp.headers.get("Content-Length")
+        if announced is not None:
+            announced = int(announced)
+            refuse_over(MAX_DOWNLOAD, announced, "the download")
+        while True:
+            part = resp.read(16384)
+            if not part:
+                break
+            parts.append(part)
+            size += len(part)
+            if size > MAX_DOWNLOAD:
+                refuse_over(MAX_DOWNLOAD, size, "the download", "over ")
+            if time.monotonic() >= due:
+                print("  ... still downloading, %s so far" % mebibytes(size),
+                      file=sys.stderr, flush=True)
+                due = time.monotonic() + NOTE_EVERY
+        try:
+            date = parsedate_to_datetime(resp.headers["Last-Modified"]).isoformat()
+        except (TypeError, ValueError, IndexError, OverflowError):
+            date = None         # none given, or none that can be read
+    if announced is not None and size < announced:
+        raise ValueError("the download broke off after %s of %s"
+                         % (mebibytes(size), mebibytes(announced)))
+    return b"".join(parts), date
+
+
 def read_list(blob):
     """Return the (name, rank) rows of the corpus slice from the zipped list."""
     rows = []
     with zipfile.ZipFile(BytesIO(blob)) as zf:
         if not zf.namelist():
             raise ValueError("the zip file is empty")
+        # No more than the size stated here is ever unpacked.
+        refuse_over(MAX_UNPACKED, zf.infolist()[0].file_size, "the unpacked list")
         with zf.open(zf.namelist()[0]) as fh:
             for line in fh:
                 try:
@@ -452,11 +504,11 @@ def cmd_init(args):
         print("Corpus already holds %d domains. Use --force to rebuild." % existing)
         return 1
 
-    print("Downloading Tranco list from %s ..." % TRANCO_URL, file=sys.stderr)
+    print("Downloading Tranco list from %s (gives up when nothing arrives for "
+          "%d s) ..." % (TRANCO_URL, DOWNLOAD_SILENCE), file=sys.stderr, flush=True)
     try:
-        with urlopen(TRANCO_URL, timeout=120) as resp:
-            blob = resp.read()
-        print("  %.1f MB downloaded" % (len(blob) / 1e6), file=sys.stderr)
+        blob, list_date = download(TRANCO_URL)
+        print("  %s downloaded" % mebibytes(len(blob)), file=sys.stderr)
         rows = read_list(blob)
     except (OSError, HTTPException, zipfile.BadZipFile, zlib.error, EOFError,
             NotImplementedError, RuntimeError, ValueError) as exc:
@@ -478,6 +530,8 @@ def cmd_init(args):
         "INSERT OR IGNORE INTO domains (name, rank) VALUES (?, ?)", rows)
     conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('built_at', ?)",
                  (now_iso(),))
+    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('list_date', ?)",
+                 (list_date,))
     built = conn.execute("SELECT COUNT(*) FROM domains").fetchone()[0]
     conn.commit()
     print("Corpus built: %d domains (Tranco ranks %d-%d)."
@@ -696,10 +750,12 @@ def cmd_stats(args):
     dead = q("SELECT COUNT(*) FROM domains WHERE retired = 1")
     avail = q("SELECT COUNT(*) FROM domains WHERE used_at IS NULL AND retired = 0")
     built = conn.execute("SELECT value FROM meta WHERE key='built_at'").fetchone()
+    dated = conn.execute("SELECT value FROM meta WHERE key='list_date'").fetchone()
     runs = q("SELECT COUNT(*) FROM runs")
 
     print("corpus file   : %s" % args.db)
     print("built         : %s" % (built[0] if built else "unknown"))
+    print("list dated    : %s" % (dated[0] if dated and dated[0] else "unknown"))
     print("total domains : %d" % total)
     print("  available   : %d" % avail)
     print("  used        : %d" % used)

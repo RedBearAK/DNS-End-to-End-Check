@@ -6,14 +6,16 @@ rows around each edge of the window that is kept.
 Run: python3 -m unittest discover -s tests
 """
 
+import contextlib
+import io
 import os
 import sqlite3
 import unittest
 import zipfile
 from contextlib import closing
 
-from e2e_support import (NXDOMAIN, ScriptCase, address_record, question_name,
-                         reply_to, write_list)
+from e2e_support import (NXDOMAIN, ScriptCase, StandInSite, address_record,
+                         question_name, reply_to, write_list)
 
 ENDINGS = ("com", "net", "co.uk", "xn--p1ai", "io")
 
@@ -294,6 +296,101 @@ class ListWithoutUsableRows(CorpusCase):
                            "250003,twice.example", "250009,later.example",
                            "250010,twice.example"])
         self.assertIn("Corpus built: 3 domains", done.stdout)
+
+
+class Download(CorpusCase):
+    """Against a stand-in web server on 127.0.0.1."""
+
+    def offer(self, body, headers=(), limits=()):
+        """Serve BODY; LIMITS are (name, bytes) to set lower in the copy."""
+        site = StandInSite(body, headers)
+        self.addCleanup(site.stop)
+        self.list_address = site.address
+        self.script_changes = [
+            ("%s = %d * 1024 * 1024" % (name, usual), "%s = %d" % (name, size))
+            for name, usual, size in limits]
+        return site
+
+    def zipped(self, rows):
+        write_list(self.list_file, rows)
+        with open(self.list_file, "rb") as handle:
+            return handle.read()
+
+    def assertRefused(self, *parts):
+        done = self.command("init", "--force")
+        self.assertNoTraceback(done)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        for part in parts:
+            self.assertIn(part, done.stderr)
+        self.assertNotIn("Corpus built", done.stdout)
+
+    def test_request_says_only_program_and_version(self):
+        site = self.offer(self.zipped(["250001,one.example", "250007,two.example"]))
+        self.assertEqual(self.command("init").returncode, 0)
+        self.assertEqual(len(site.requests), 1)
+        headers = {name.lower(): value for name, value in site.requests[0]}
+        self.assertEqual(headers.pop("user-agent"),
+                         "dns-e2e-check/" + self.load().VERSION)
+        self.assertEqual(set(headers) - {"host", "connection", "accept-encoding"}, set())
+
+    def test_date_of_the_list(self):
+        rows = ["250001,one.example", "250003,two.example"]
+        for header, shown in (
+                ("Sat, 19 Dec 2026 22:05:07 GMT", "2026-12-19T22:05:07+00:00"),
+                (None, "unknown"), ("the day before yesterday", "unknown"),
+                ("Tue, 01 Dec 2026 01:02:03 GMT", "2026-12-01T01:02:03+00:00")):
+            with self.subTest(header=header):
+                self.offer(self.zipped(rows),
+                           [("Last-Modified", header)] if header else [])
+                self.assertEqual(self.command("init", "--force").returncode, 0)
+                self.assertIn("list dated    : %s" % shown,
+                              self.command("stats").stdout.splitlines())
+
+    def test_limits(self):
+        program = self.load()
+        self.assertEqual(program.MAX_DOWNLOAD, 100 * 1024 * 1024)
+        self.assertEqual(program.MAX_UNPACKED, 500 * 1024 * 1024)
+        self.assertEqual(program.mebibytes(7075561), "6.7 MiB")
+
+    def test_download_at_the_limit_and_one_byte_over(self):
+        body = self.zipped(["%d,%s" % (rank, list_name(rank))
+                            for rank in range(250001, 250901)])
+        self.offer(body, limits=[("MAX_DOWNLOAD", 100, len(body))])
+        self.assertEqual(self.command("init", "--force").returncode, 0)
+        self.offer(body, limits=[("MAX_DOWNLOAD", 100, len(body) - 1)])
+        self.assertRefused("the download is ", " MiB, and at most ", " are accepted")
+
+    def test_download_of_unannounced_size(self):
+        body = b"\x07" * 3000000
+        self.offer(body, [("Content-Length", None)],
+                   [("MAX_DOWNLOAD", 100, 2097152)])
+        self.assertRefused("the download is over 2.0 MiB, and at most 2.0 MiB are accepted")
+
+    def test_announced_size_is_refused_before_the_download(self):
+        self.offer(b"short", [("Content-Length", str(150 * 1024 * 1024))])
+        self.assertRefused("the download is 150.0 MiB, and at most 100.0 MiB are accepted")
+
+    def test_download_that_breaks_off(self):
+        body = self.zipped(["250001,one.example", "250002,two.example"])
+        self.offer(body, [("Content-Length", str(len(body) + 40000))])
+        self.assertRefused("the download broke off")
+
+    def test_unpacked_list_at_the_limit_and_one_byte_over(self):
+        rows = ["%d,%s" % (rank, list_name(rank)) for rank in range(250001, 251200)]
+        size = len("\r\n".join(rows)) + 2
+        self.offer(self.zipped(rows), limits=[("MAX_UNPACKED", 500, size)])
+        self.assertEqual(self.command("init", "--force").returncode, 0)
+        self.offer(self.zipped(rows), limits=[("MAX_UNPACKED", 500, size - 1)])
+        self.assertRefused("the unpacked list is ", " are accepted")
+
+    def test_slow_download_reports_progress(self):
+        program = self.load()
+        program.NOTE_EVERY = 0
+        site = self.offer(b"\x03" * 40000)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            blob, date = program.download(site.address)
+        self.assertEqual((len(blob), date), (40000, None))
+        self.assertIn("  ... still downloading, 0.0 MiB so far", err.getvalue())
 
 
 if __name__ == "__main__":
