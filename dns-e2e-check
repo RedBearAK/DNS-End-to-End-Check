@@ -402,6 +402,12 @@ def system_resolvers(path=RESOLV_CONF):
     return servers
 
 
+def own_command(database, *words):
+    """The command that starts this program with WORDS and DATABASE, for a shell."""
+    place = ["--db", database] if database != DEFAULT_DB else []
+    return " ".join(shlex.quote(part) for part in [sys.argv[0], *words, *place])
+
+
 def local_note(server, source, database):
     """Lines to print when the resolver is on this computer, else none.
 
@@ -417,14 +423,10 @@ def local_note(server, source, database):
     behind = [one for one in system_resolvers(STUB_CONF) if one != server.text]
     if not behind:
         return [text + "To ask another one, add\n--resolver and its address."]
-    command = [sys.argv[0]]
-    if database != DEFAULT_DB:
-        command += ["--db", database]
-    command += ["--resolver", behind[0]]
     return [text + "The resolvers behind it, from\n'%s':" % STUB_CONF,
             "  " + ", ".join("'%s'" % one for one in behind),
             "To ask the first of them directly:",
-            "  " + " ".join(shlex.quote(part) for part in command)]
+            "  " + own_command(database, "--resolver", behind[0])]
 
 
 def query_with_retry(name, server, timeout, retries=1):
@@ -516,7 +518,7 @@ def make_folder(path):
 def check_folder(database):
     """Raise the error that writing DATABASE would meet, as far as can be seen."""
     folder = os.path.dirname(os.path.abspath(database))
-    if database != DEFAULT_DB and not os.path.isdir(folder):
+    if folder_missing(database):
         raise sqlite3.OperationalError("its folder does not exist")
     while not os.path.lexists(folder):
         folder = os.path.dirname(folder)
@@ -566,9 +568,18 @@ def count_names(conn):
     return conn.execute("SELECT COUNT(*) FROM domains").fetchone()[0] if conn else 0
 
 
+def folder_missing(path):
+    """Whether the folder for the database PATH is one the user has to make."""
+    return path != DEFAULT_DB and not os.path.isdir(
+        os.path.dirname(os.path.abspath(path)))
+
+
 def say_no_database(path):
-    print("There is no database at '%s'. Run '%s init' to make one."
-          % (path, sys.argv[0]), file=sys.stderr)
+    print("There is no database at '%s'. The file does not exist%s:\n  %s"
+          % (path, ", and neither does its folder.\nMake the folder first. Then this "
+             "command creates the file" if folder_missing(path)
+             else ".\nThis command creates it", own_command(path, "init")),
+          file=sys.stderr)
 
 
 def now_iso():
@@ -840,8 +851,13 @@ def record(conn, name, status, used, gone):
 def cmd_run(args):
     conn = open_existing(args.db)
     if not count_names(conn):
-        if not wants_download(args.db):
-            print("Corpus is empty. Run '%s init' first." % sys.argv[0], file=sys.stderr)
+        named = conn is None and args.db != DEFAULT_DB
+        if named and folder_missing(args.db) or not wants_download(args.db):
+            if named:
+                say_no_database(args.db)
+            else:
+                print("Corpus is empty. Run '%s' first." % own_command(args.db, "init"),
+                      file=sys.stderr)
             return 1
         code = cmd_init(args)
         if code:

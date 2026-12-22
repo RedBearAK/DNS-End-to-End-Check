@@ -166,7 +166,7 @@ Comparing the two runs shows whether a difference lies in the small resolver or 
 | `--count N` | How many names to ask for in a run, from 0 to 250000 (5). With 0, only the two controls run |
 | `--timeout SECONDS` | How long to wait for each answer, from 0.1 to 3600 (10). Raise it on a slow connection |
 | `--retries N` | How often to ask again after no answer, from 0 to 20 (1) |
-| `--db PATH` | Another file for the collection. Its folder has to exist. A database that belongs to another program is refused and left as it is |
+| `--db PATH` | Another file for the collection. `init --db PATH` creates it, in a folder that has to exist. A database that belongs to another program is refused and left as it is |
 | `--force` | With `init`: replace an existing collection |
 | `--version` | Shows the version |
 

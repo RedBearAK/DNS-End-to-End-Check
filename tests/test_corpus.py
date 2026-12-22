@@ -798,6 +798,42 @@ class OneOfAKind(DrawingCase):
         self.assertIn("1 name in the corpus, all retired.", self.command("run").stderr)
 
 
+class FileOfTheOptionMissing(CorpusCase):
+
+    def test_message_says_so_and_how_to_create_it(self):
+        write_list(self.list_file, ["250001,one.example", "250002,two.example"])
+        script = self.script_copy()
+        for name, shown in (("other.db", "%s"), ("two words.db", "'%s'")):
+            path = self.path(name)
+            for command in ("run", "stats", "reset"):
+                with self.subTest(name=name, command=command):
+                    done = self.command(command, "--db", path)
+                    self.assertEqual((done.returncode, done.stdout), (1, ""))
+                    self.assertEqual(done.stderr, (
+                        "There is no database at '%s'. The file does not exist.\n"
+                        "This command creates it:\n  %s init --db %s\n"
+                        % (path, script, shown % path)))
+            self.assertEqual(self.command("init", "--db", path).returncode, 0)
+        path = self.path("absent/other.db")
+        for command in ("run", "stats"):
+            done = self.command(command, "--db", path)
+            self.assertEqual((done.returncode, done.stderr), (1, (
+                "There is no database at '%s'. The file does not exist, and neither does "
+                "its folder.\nMake the folder first. Then this command creates the file:\n"
+                "  %s init --db %s\n" % (path, script, path))))
+
+    def test_database_without_names(self):
+        self.few_names(2)
+        self.query("DELETE FROM domains")
+        self.assertIn("Corpus is empty. Run '%s init --db ./x.db' first."
+                      % self.path("dns-e2e-check"),
+                      self.empty_copy("./x.db").stderr)
+
+    def empty_copy(self, name):
+        os.rename(self.database, self.path(name))
+        return self.command("run", "--db", name)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -249,7 +249,7 @@ class ResolverOnThisComputer(RunWithResolvConf):
         shutil.copy(self.database, other)
         self.assertEqual(
             self.note(self.run_with("nameserver 127.0.0.1\n", "--db", other))[-1],
-            "  %s --db '%s' --resolver 192.0.2.61" % (self.path("dns-e2e-check"), other))
+            "  %s --resolver 192.0.2.61 --db '%s'" % (self.path("dns-e2e-check"), other))
 
     def test_without_the_file(self):
         self.assertEqual(self.note(self.run_with("nameserver 127.0.0.1\n")), [
