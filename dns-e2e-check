@@ -67,7 +67,8 @@ Common options:
                             handed this machine, which is what any other device
                             on the LAN would use.
     --count 5               test domains per run (default 5)
-    --db PATH               database file (default ~/.dns-e2e-check.sqlite3)
+    --db PATH               database file (default dns-e2e-check/corpus.sqlite3
+                            in $XDG_DATA_HOME, or in ~/.local/share)
 """
 
 import argparse
@@ -90,10 +91,9 @@ from http.client import HTTPException
 from io import BytesIO
 from urllib.request import Request, urlopen
 
-VERSION = "20261221.1"
+VERSION = "20261221.2"
 
 TRANCO_URL = "https://tranco-list.eu/top-1m.csv.zip"
-DEFAULT_DB = os.path.expanduser("~/.dns-e2e-check.sqlite3")
 RESOLV_CONF = "/etc/resolv.conf"
 DNS_PORT = 53
 
@@ -120,6 +120,17 @@ RCODES = {
     4: "NOTIMP",
     5: "REFUSED",
 }
+
+
+def default_db():
+    """The database file, in the user's folder for application data."""
+    data = os.environ.get("XDG_DATA_HOME", "")
+    if not os.path.isabs(data):     # unset, empty, or not to be used
+        data = os.path.join(os.path.expanduser("~"), ".local", "share")
+    return os.path.join(data, "dns-e2e-check", "corpus.sqlite3")
+
+
+DEFAULT_DB = default_db()
 
 
 # ---------------------------------------------------------------- DNS queries
@@ -419,11 +430,38 @@ CREATE TABLE IF NOT EXISTS meta (
 """
 
 
+def make_folder(path):
+    """Make folder PATH and the missing ones above it, for this user only."""
+    if not os.path.isdir(path):
+        make_folder(os.path.dirname(path))
+        os.mkdir(path, 0o700)
+
+
 def open_db(path):
+    """Open the database at PATH; it is made when it is not there yet."""
+    if path == DEFAULT_DB:
+        try:
+            make_folder(os.path.dirname(path))
+        except OSError as exc:
+            raise sqlite3.OperationalError("its folder cannot be made: %s" % exc)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
     return conn
+
+
+def open_existing(path):
+    """Open the database at PATH, or return None when there is none."""
+    return open_db(path) if os.path.exists(path) else None
+
+
+def count_names(conn):
+    return conn.execute("SELECT COUNT(*) FROM domains").fetchone()[0] if conn else 0
+
+
+def say_no_database(path):
+    print("There is no database at '%s'. Run '%s init' to make one."
+          % (path, sys.argv[0]), file=sys.stderr)
 
 
 def now_iso():
@@ -498,11 +536,15 @@ def read_list(blob):
 
 
 def cmd_init(args):
-    conn = open_db(args.db)
-    existing = conn.execute("SELECT COUNT(*) AS n FROM domains").fetchone()["n"]
+    conn = open_existing(args.db)
+    existing = count_names(conn)
     if existing and not args.force:
         print("Corpus already holds %d domains. Use --force to rebuild." % existing)
         return 1
+
+    if args.db != DEFAULT_DB and not os.path.isdir(os.path.dirname(
+            os.path.abspath(args.db))):
+        raise sqlite3.OperationalError("its folder does not exist")
 
     print("Downloading Tranco list from '%s' (gives up when nothing arrives for "
           "%d s) ..." % (TRANCO_URL, DOWNLOAD_SILENCE), file=sys.stderr, flush=True)
@@ -524,6 +566,7 @@ def cmd_init(args):
         return 1
 
     random.shuffle(rows)
+    conn = conn or open_db(args.db)
     if args.force:
         conn.execute("DELETE FROM domains")
     conn.executemany(
@@ -547,7 +590,11 @@ def pick_domains(conn, count):
 
 
 def cmd_run(args):
-    conn = open_db(args.db)
+    conn = open_existing(args.db)
+    if not count_names(conn):
+        print("Corpus is empty. Run '%s init' first." % sys.argv[0], file=sys.stderr)
+        return 1
+
     asked = []
     try:
         return test_run(args, conn, asked)
@@ -563,11 +610,7 @@ def cmd_run(args):
 
 def test_run(args, conn, asked):
     """One test run. The ids of the names asked are added to ASKED as it goes."""
-    total = conn.execute("SELECT COUNT(*) AS n FROM domains").fetchone()["n"]
-    if not total:
-        print("Corpus is empty. Run '%s init' first." % sys.argv[0], file=sys.stderr)
-        return 1
-
+    total = count_names(conn)
     rows = pick_domains(conn, args.count)
     if len(rows) < args.count:
         print("Corpus exhausted — recycling (all domains marked unused).",
@@ -740,7 +783,10 @@ def test_run(args, conn, asked):
 
 
 def cmd_stats(args):
-    conn = open_db(args.db)
+    conn = open_existing(args.db)
+    if not conn:
+        say_no_database(args.db)
+        return 1
     q = lambda sql: conn.execute(sql).fetchone()[0]
     total = q("SELECT COUNT(*) FROM domains")
     if not total:
@@ -776,7 +822,10 @@ def cmd_stats(args):
 
 
 def cmd_reset(args):
-    conn = open_db(args.db)
+    conn = open_existing(args.db)
+    if not conn:
+        say_no_database(args.db)
+        return 1
     n = conn.execute("UPDATE domains SET used_at = NULL WHERE retired = 0").rowcount
     conn.commit()
     print("Marked %d domains unused (retired entries left alone)." % n)

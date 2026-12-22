@@ -3,7 +3,8 @@
 The script under test is a copy in the test's own temporary folder, with its
 three fixed places pointed away from the real system: the resolv.conf file,
 the address of the list, and port 53. Its default database is under the home
-folder, so the copy is loaded or started with HOME set to that folder too.
+folder, so the copy is loaded or started with HOME set to that folder too,
+and without the XDG_DATA_HOME of whoever runs the tests.
 Nothing here uses the network beyond 127.0.0.1.
 """
 
@@ -173,13 +174,15 @@ class ScriptCase(unittest.TestCase):
         self.list_file = self.path("list.zip")
         self.list_address = "file://" + self.list_file
         self.script_changes = []
-        self.database = self.path(".dns-e2e-check.sqlite3")
+        self.variables = {}         # more environment for the commands
+        self.database = self.path(".local/share/dns-e2e-check/corpus.sqlite3")
 
     def path(self, name):
         return os.path.join(self.folder, name)
 
     def write(self, name, content):
         data = content if isinstance(content, bytes) else content.encode()
+        os.makedirs(os.path.dirname(self.path(name)), exist_ok=True)
         with open(self.path(name), "wb") as handle:
             handle.write(data)
         return self.path(name)
@@ -213,16 +216,18 @@ class ScriptCase(unittest.TestCase):
         loader = SourceFileLoader("dns_e2e_check", self.script_copy(port))
         spec = importlib.util.spec_from_loader("dns_e2e_check", loader)
         module = importlib.util.module_from_spec(spec)
-        with mock.patch.dict(os.environ, {"HOME": self.folder}):
+        with mock.patch.dict(
+                os.environ, {"HOME": self.folder, "XDG_DATA_HOME": ""}):
             loader.exec_module(module)
         self.assertEqual(module.DEFAULT_DB, self.database)
         return module
 
     def surroundings(self):
+        variables = {"HOME": self.folder, "PATH": os.defpath,
+                     "LC_ALL": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
+        variables.update(self.variables)
         return dict(cwd=self.folder, stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    env={"HOME": self.folder, "PATH": os.defpath,
-                         "LC_ALL": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"})
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=variables)
 
     def command(self, *arguments, port=9):
         """Run the copy as a user would; returns the finished process."""

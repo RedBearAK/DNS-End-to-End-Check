@@ -10,6 +10,7 @@ import contextlib
 import io
 import os
 import sqlite3
+import stat
 import unittest
 import zipfile
 from contextlib import closing
@@ -178,12 +179,10 @@ class Books(CorpusCase):
                                     "WHERE used_at IS NOT NULL"), [(250005,)])
 
     def test_missing_database(self):
-        for command in ("run", "stats"):
-            with self.subTest(command=command):
-                done = self.command(command)
-                self.assertEqual(done.returncode, 1)
-                self.assertNoTraceback(done)
-                self.assertIn("Corpus is empty.", done.stdout + done.stderr)
+        done = self.command("run")
+        self.assertEqual(done.returncode, 1)
+        self.assertNoTraceback(done)
+        self.assertIn("Corpus is empty.", done.stderr)
 
     def test_database_option(self):
         write_list(self.list_file, ["250001,one.example", "250700,two.example",
@@ -255,7 +254,7 @@ class DatabaseThatCannotBeUsed(CorpusCase):
 
     def test_corrupt_file_is_named_and_left_alone(self):
         text = b"these are not the pages of a database, " * 120
-        self.write(".dns-e2e-check.sqlite3", text)
+        self.write(".local/share/dns-e2e-check/corpus.sqlite3", text)
         for command in ("init", "run", "stats", "reset"):
             with self.subTest(command=command):
                 self.assertNamed(self.database, command)
@@ -264,7 +263,7 @@ class DatabaseThatCannotBeUsed(CorpusCase):
 
     def test_folder_that_does_not_exist(self):
         path = self.path("absent/corpus.sqlite3")
-        self.assertNamed(path, "stats", "--db", path)
+        self.assertNamed(path, "init", "--db", path)
 
 
 class ListWithoutUsableRows(CorpusCase):
@@ -391,6 +390,80 @@ class Download(CorpusCase):
             blob, date = program.download(site.address)
         self.assertEqual((len(blob), date), (40000, None))
         self.assertIn("  ... still downloading, 0.0 MiB so far", err.getvalue())
+
+
+class PlaceOfTheDatabase(CorpusCase):
+
+    def setUp(self):
+        super().setUp()
+        write_list(self.list_file, ["250001,one.example", "250020,two.example",
+                                    "250003,three.example"])
+
+    def everything(self):
+        return sorted(os.path.join(folder, name) for folder, folders, files
+                      in os.walk(self.folder) for name in folders + files)
+
+    def mode(self, *parts):
+        return stat.S_IMODE(os.stat(self.path(os.path.join(*parts))).st_mode)
+
+    def assertBuiltAt(self, path):
+        done = self.command("init")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(os.path.isfile(path), self.everything())
+        self.assertIn("corpus file   : '%s'" % path, self.command("stats").stdout)
+
+    def test_without_the_variable(self):
+        self.assertBuiltAt(self.path(".local/share/dns-e2e-check/corpus.sqlite3"))
+        for parts in ([".local"], [".local", "share"],
+                      [".local", "share", "dns-e2e-check"]):
+            self.assertEqual(self.mode(*parts), 0o700, parts)
+
+    def test_variable_with_an_absolute_path(self):
+        os.mkdir(self.path("my data"))
+        os.chmod(self.path("my data"), 0o755)
+        self.variables["XDG_DATA_HOME"] = self.path("my data")
+        self.assertBuiltAt(self.path("my data/dns-e2e-check/corpus.sqlite3"))
+        self.assertEqual(self.mode("my data"), 0o755)
+        self.assertEqual(self.mode("my data", "dns-e2e-check"), 0o700)
+        self.assertFalse(os.path.exists(self.path(".local")))
+
+    def test_variable_that_is_empty_or_relative(self):
+        for value in ("", "relative/share", "./here", "~/data"):
+            with self.subTest(value=value):
+                self.variables["XDG_DATA_HOME"] = value
+                self.assertBuiltAt(self.database)
+                os.remove(self.database)
+        self.assertEqual(sorted(name for name in os.listdir(self.folder)),
+                         [".local", "dns-e2e-check", "list.zip"])
+
+    def test_missing_database_is_named_and_not_created(self):
+        self.script_copy()
+        before = self.everything()
+        for command in ("stats", "reset"):
+            for options, path in (((), self.database),
+                                  (("--db", self.path("other.db")), self.path("other.db")),
+                                  (("--db", self.path("no/other.db")),
+                                   self.path("no/other.db"))):
+                with self.subTest(command=command, path=path):
+                    done = self.command(command, *options)
+                    self.assertEqual(done.returncode, 1)
+                    self.assertIn("There is no database at '%s'." % path, done.stderr)
+        self.assertEqual(self.command("run").returncode, 1)
+        self.assertEqual(self.everything(), before)
+
+    def test_failed_init_creates_nothing(self):
+        self.write("list.zip", "<html>gone</html>")
+        self.script_copy()
+        before = self.everything()
+        self.assertEqual(self.command("init").returncode, 1)
+        self.assertEqual(self.everything(), before)
+
+    def test_folder_that_cannot_be_made(self):
+        self.write(".local", "a file is in the way")
+        done = self.command("init")
+        self.assertNoTraceback(done)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("Cannot use the database '%s': " % self.database, done.stderr)
 
 
 if __name__ == "__main__":
