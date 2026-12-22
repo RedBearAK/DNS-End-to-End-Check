@@ -121,6 +121,36 @@ class Runs(RunCase):
                          "passed 7 failed 0 retired 0 slow 5")
 
 
+class RetryAfterATimeout(RunCase):
+
+    def test_unusable_second_answer_is_a_failure(self):
+        """Any reply after a timeout used to count as a slow success."""
+        replies = {
+            "plain-shop.example": lambda packet: reply_to(packet, claimed=4),
+            "mail-only.example": lambda packet: reply_to(packet, SERVFAIL),
+            "last-one.co.example": lambda packet: reply_to(
+                packet, records=SITES["last-one.co.example"])}
+        asked = set()
+
+        def answer(packet, number):
+            name = question_name(packet)
+            if name not in replies:
+                return healthy(packet)
+            if name not in asked:
+                asked.add(name)
+                return None
+            return replies[name](packet)
+        done = self.run_against(answer, "--timeout", "0.5")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertEqual(self.line(done, "plain-shop"),
+                         "plain-shop.example MALFORMED N ms RESOLVER PROBLEM (x2)")
+        self.assertEqual(self.line(done, "mail-only"),
+                         "mail-only.example SERVFAIL N ms RESOLVER PROBLEM (x2)")
+        self.assertIn("SLOW", self.line(done, "last-one"))
+        self.assertEqual(self.line(done, "passed"),
+                         "passed 5 failed 2 retired 0 slow 1")
+
+
 # --- next group ---
 
 if __name__ == "__main__":

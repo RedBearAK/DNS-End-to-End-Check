@@ -443,7 +443,7 @@ def cmd_run(args):
             notes.append("%s -> no answer after %d attempts (%.0fs each)"
                          % (row["name"], r["attempts"], args.timeout))
             mark_used = False
-        elif r["first_timeout"]:
+        elif r["first_timeout"] and r["rcode"] in (0, 3):
             # Recovered on retry. If the retry was fast the resolver had already
             # cached it, so the chain worked — we were just impatient.
             cached = r["ms"] < 150
