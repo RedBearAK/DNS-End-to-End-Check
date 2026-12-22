@@ -192,6 +192,9 @@ class ScriptCase(unittest.TestCase):
         usual = signal.signal(signal.SIGALRM, self.too_long)
         self.addCleanup(signal.signal, signal.SIGALRM, usual)
         self.addCleanup(signal.setitimer, signal.ITIMER_REAL, 0)
+        # The script blocks signals when it ends, also when a test calls its main().
+        self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK,
+                        signal.pthread_sigmask(signal.SIG_BLOCK, ()))
         self.limit_time(TEST_LIMIT)
         self.folder = tempfile.mkdtemp(prefix="dns-e2e-test-")
         self.addCleanup(shutil.rmtree, self.folder)

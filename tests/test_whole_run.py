@@ -1087,6 +1087,60 @@ class StoppedByASignal(StopCase):
         self.assertIn(b"passed 7", out)
 
 
+class SignalsWhileTheProgramEnds(StopCase):
+
+    # Python has put back the usual effect of the signals when it clears a module.
+    WHILE_CLEARED = ("class Last:", "    def __del__(self, kill=os.kill, own=os.getpid()):",
+                     "        kill(own, %d)", "last = Last()")
+
+    def ended_with(self, late, *more):
+        """A run that is sent the signal LATE while Python shuts down."""
+        added = [line.replace("%d", str(int(late))) for line in self.WHILE_CLEARED]
+        return self.run_with('if __name__ == "__main__":', *added, *more)
+
+    def test_after_a_complete_run(self):
+        for late in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            with self.subTest(late=late):
+                self.assertEqual(self.command("reset").returncode, 0)
+                code, out, err, asked = self.ended_with(late)
+                self.assertEqual((code, err), (0, ""))
+                self.assertIn("passed 7", out)
+        self.assertRuns(3)
+
+    def test_after_a_run_that_was_stopped(self):
+        """The first signal decides the exit status and what is said."""
+        for first, late in ((signal.SIGTERM, signal.SIGTERM), (signal.SIGHUP, signal.SIGTERM),
+                            (signal.SIGTERM, signal.SIGHUP), (signal.SIGHUP, signal.SIGINT)):
+            with self.subTest(first=first, late=late):
+                code, out, err, asked = self.ended_with(
+                    late, "os_kill, random_label = os.kill, "
+                    "lambda size: os_kill(os.getpid(), %d) or 'x' * size" % first)
+                self.assertEqual((code, err),
+                                 (128 + first, self.STOPPED % signal.Signals(first).name))
+                self.assertEqual(asked, [])
+
+    def test_mask_after_a_handler_ran_in_the_blocking_call(self):
+        """Only a signal that stops the run leaves the others blocked."""
+        program = self.load()
+        usual = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+        self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, usual)
+        real, held = signal.pthread_sigmask, set(program.STOP_SIGNALS)
+        for error, after in ((KeyboardInterrupt(), usual), (RuntimeError("odd"), usual),
+                             (program.Stopped(signal.SIGTERM), usual | held)):
+            def interrupted(how, which, error=error):
+                before = real(how, which)
+                if how == signal.SIG_BLOCK and which:
+                    raise error
+                return before
+            with self.subTest(error=error):
+                with mock.patch.object(program.signal, "pthread_sigmask", interrupted):
+                    with self.assertRaises(type(error)):
+                        with program.signals_held():
+                            self.fail("the signals were not held")
+                self.assertEqual(real(signal.SIG_BLOCK, ()), after)
+                real(signal.SIG_SETMASK, usual)
+
+
 class LongNames(StopCase):
 
     def test_cut_name_shows_that_it_is_cut(self):

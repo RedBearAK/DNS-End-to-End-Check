@@ -824,6 +824,16 @@ class Stopped(SystemExit):
                        else signal.Signals(number).name)
 
 
+def block_signals():
+    """Let no signal that stops a run arrive from here on, up to the end of the program.
+
+    Python puts back their usual effect while it shuts down, so one that came then
+    would kill the program after its last words were written.
+    """
+    if hasattr(signal, "pthread_sigmask"):
+        signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+
+
 def catch_signals():
     """Let the signals that stop a run end it by the exception Stopped.
 
@@ -833,7 +843,10 @@ def catch_signals():
               in (signal.SIG_DFL, signal.default_int_handler)]
 
     def stop(number, frame):
-        for one in caught:          # a second one must not disturb the way out
+        # A second one must not disturb the way out: it is held back, and has no
+        # effect either when Python has already taken it.
+        block_signals()
+        for one in caught:
             signal.signal(one, lambda *later: None)
         raise Stopped(number)
     for one in caught:
@@ -846,9 +859,13 @@ def signals_held():
     if not hasattr(signal, "pthread_sigmask"):
         yield
         return
-    before = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, ())   # only asks
     try:
+        signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
         yield
+    except Stopped:             # one that came just before; the others stay blocked
+        before = before | set(STOP_SIGNALS)
+        raise
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, before)
 
@@ -1180,7 +1197,7 @@ def leave(status, message=""):
     """Write out what was printed, then MESSAGE. Returns STATUS, the exit status.
 
     What cannot be written any more goes nowhere, or Python would meet it again on
-    its way out and change the status.
+    its way out and change the status. A signal that comes later changes nothing.
     """
     for stream, text in (sys.stdout, ""), (sys.stderr, message and message + "\n"):
         try:
@@ -1189,6 +1206,7 @@ def leave(status, message=""):
                 stream.flush()
         except OSError:
             os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
+    block_signals()
     return status
 
 
