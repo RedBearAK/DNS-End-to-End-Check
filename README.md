@@ -71,19 +71,22 @@ The first line says which resolver was asked. The two controls come next:
 - **resolver alive** asks for a name under `.invalid`, an ending that is reserved and never exists. The expected answer is "no such name" (`NXDOMAIN`), and a resolver can give it by itself.
 - **full chain** asks for a random name under `.com`. The expected answer is again "no such name". Nobody has asked for that name before, so the resolver nearly always has to go the whole way to the servers in charge of `.com`.
 
-`UNEXPECTED` means a control got some other answer, or none. With `NOERROR`, something along the way is giving out answers for names that do not exist. Some internet providers do this to show you a search page.
+`UNEXPECTED` means a control got some other answer, or none. The list of failures at the end of the output says which. With `NOERROR`, something along the way is giving out answers for names that do not exist. Some internet providers do this to show you a search page.
 
 Then the names from the collection:
 
 | You see | What came back |
 |---|---|
 | `OK` | An address for the name |
-| `NODATA (no A record)` | The name exists but has no IPv4 address |
+| `NODATA (…)` | The name exists, but no IPv4 address came with the answer: none at all (`no A record`), only a pointer to another name (`alias only, no address`), or only records of other kinds. Not a failure |
 | `does not exist` | The resolver says there is no such name. Domains do expire, so one now and then is normal. The name is retired (never used again) and does not count as a failure, as long as another name in the same run was found |
 | `SLOW (resolved …)` | Nothing on the first try in the time allowed, an answer on a later one. Not a failure |
 | `truncated, not judged` | An answer too big for one network packet, which arrived cut short. It counts neither as passed nor as failed |
 | `NO ANSWER` | Nothing, even after trying again |
 | `ERROR ANSWER` | An error such as `SERVFAIL` or `REFUSED`, or an answer that cannot be read (`MALFORMED`). The cause can be the resolver, something behind it (its upstream), or the domain's own servers |
+| `could not be sent` | Your computer could not send the question (`NOT SENT`), for example because it has no network connection |
+| `nothing answers DNS there` | Your computer was told that nothing is listening for DNS questions at the resolver's address (`NO SERVER`) |
+| `the wait was cut off` | The question was sent, and then the system reported a network error instead of an answer (`CUT OFF`) |
 
 `[AD]` means the resolver says it checked the answer with DNSSEC, a system of signatures. Many domains are not signed, so its absence is normal. The time is how long the answer took: tens to hundreds of milliseconds are usual for a name nobody has asked for lately, and a few milliseconds suggest that the answer came out of a cache.
 
@@ -97,7 +100,7 @@ When an answer takes longer than about 2 seconds, a line says what the tool is w
   ... waiting for resolver '192.168.1.1' to answer for 'garden-tools.example': try 1 of 2, 2 s so far, this try ends after 10 s and another one follows
 ```
 
-With a resolver that does not answer at all, a run takes about two minutes, because each question is given 10 seconds and each name is tried twice. `--timeout 2` makes that shorter. You can stop a run at any time with Ctrl+C. The names it has already asked for are recorded as used, and the run is not counted.
+With a resolver that does not answer at all, a run takes about two minutes, because each question is given 10 seconds and each name is tried twice. `--timeout 2` makes that shorter. You can stop a run at any time with Ctrl+C. The names it has already asked for are recorded as used, and the run is not counted. The same holds when a run ends early for another reason.
 
 ## Why it picks unusual names
 
@@ -107,7 +110,7 @@ That memory (the "cache") gets in the way when you test. You look up a well-know
 
 This tool keeps its own collection of about 250,000 real domain names from the middle of a public ranking: not so popular that someone in your house is likely to have just visited them, not so obscure that most are gone. The questions go straight to the resolver, past the caches of your browser and operating system.
 
-Several names are asked in each run, because any one of them might happen to be in a cache somewhere along the way. It is unlikely that all of them are. A name that has been used is not used again until the whole collection has been gone through.
+Several names are asked in each run, because any one of them might happen to be in a cache somewhere along the way. It is unlikely that all of them are. A name that has been used is not used again until every other name in the collection has had its turn, unless you ask for that with `reset` or build a new collection. One that got no usable answer may come up again sooner.
 
 ## Requirements
 
@@ -148,7 +151,7 @@ Comparing the two runs shows whether a difference lies in the small resolver or 
 
 | Command | What it does |
 |---|---|
-| `dns-e2e-check init` | Downloads the list and builds the collection. With `--force` it builds a new one in place of the old. If the new list cannot be fetched, is damaged or has no usable names, the old collection is kept |
+| `dns-e2e-check init` | Downloads the list and builds the collection. With `--force` it builds a new one in place of the old. If the new list cannot be fetched, is damaged or has no usable names, the old collection is kept. Rows of the list without a usable name are skipped, and it says how many |
 | `dns-e2e-check run` | One run. This is what happens when you give no command |
 | `dns-e2e-check stats` | Shows the date of the list, how many names are left, how many were dead, and the last five runs |
 | `dns-e2e-check reset` | Marks all names as unused again, except the dead ones |
@@ -157,13 +160,20 @@ Comparing the two runs shows whether a difference lies in the small resolver or 
 |---|---|
 | `--resolver ADDRESS` | The resolver to ask: an IPv4 address, an IPv6 address (`fe80::1%eth0` for one that needs its network interface named), or a host name. Without it, the first one in `/etc/resolv.conf` |
 | `--count N` | How many names to ask for in a run, from 0 to 250000 (5). With 0, only the two controls run |
-| `--timeout SECONDS` | How long to wait for each answer, up to 3600 (10). Raise it on a slow connection |
-| `--retries N` | How often to ask again after no answer (1) |
-| `--db FILE` | Another file for the collection |
+| `--timeout SECONDS` | How long to wait for each answer, from 0.1 to 3600 (10). Raise it on a slow connection |
+| `--retries N` | How often to ask again after no answer, from 0 to 20 (1) |
+| `--db PATH` | Another file for the collection. Its folder has to exist. A database that belongs to another program is refused and left as it is |
 | `--force` | With `init`: replace an existing collection |
 | `--version` | Shows the version |
 
-For use in scripts, the exit status is 0 when nothing failed, 1 when something failed or the run could not be made, 2 for an option or value it cannot use, and 130 when it was stopped with Ctrl+C.
+For use in scripts, the exit status is:
+
+| Status | Meaning |
+|---|---|
+| 0 | The command did its work, and in a run nothing failed |
+| 1 | Something failed in a run, or the command could not do its work: for example no collection of names yet, a `--db` folder that does not exist, a download that did not work, or output that could not be written |
+| 2 | The command line was refused: an unknown command or option, or a value that cannot be used, such as a `--resolver` that is no address and no known host name |
+| 130 | Stopped with Ctrl+C |
 
 ## Where it keeps its data
 
@@ -204,9 +214,14 @@ The authors of the list ask that their publication be cited:
 
 We found no other tool that combines these: names that are unlikely to be cached, no early reuse of a name, two controls, and a short readable result (searched December 2026). These come near it, or do something related:
 
-- **Random labels** in front of a domain are a common way to get past a cache. dnsdiag (`--cache-miss`), flamethrower and browser checks such as dnscheck.tools, which test names under their own zone, use them.
+Getting past a cache with a random label in front of a known domain is common. What this tool does differently is the choice of names: real, rarely asked for, from many unrelated zones (each with servers of its own), and different in each run.
+
+- **dnsdiag** (`--cache-miss`), **flamethrower** and browser checks such as **dnscheck.tools**, which test names under their own zone, use random labels.
 - **dnsbulktest** from PowerDNS, given a slice of the same list, sends real, rarely asked names and reports counts and timings.
 - **Benchmarks** in the style of GRC's DNS Benchmark force uncached lookups to rank resolvers by speed.
+- **rust-dns-benchmark** asks for a fixed set of 50 real names chosen to be uncached, the same in every run.
+- **NAMEinator** asks for random real names from a list of the most popular sites.
+- **network-doctor** gives a plain-language check of one name that you choose.
 - **resolvr** checks the system resolver with a fixed set of popular names and compares it with a reference resolver.
 
 ## Running the tests

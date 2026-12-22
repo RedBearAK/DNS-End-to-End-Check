@@ -57,6 +57,10 @@ Design notes
                            counts as a failure.
       SERVFAIL/timeout  -> no usable answer; counts as a failure. So does
                            MALFORMED, an answer whose records cannot be read.
+      NOT SENT, NO SERVER, CUT OFF
+                        -> the system reported an error in place of an answer:
+                           before the question went out, because nothing listens
+                           at the address, or during the wait. A failure.
       TRUNCATED         -> the answer was too big for one UDP packet. Neither
                            passed nor failed; there is no second try over TCP.
 
