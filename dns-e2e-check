@@ -69,6 +69,7 @@ Common options:
 """
 
 import argparse
+import ipaddress
 import os
 import random
 import socket
@@ -79,6 +80,7 @@ import sys
 import time
 import zipfile
 import zlib
+from collections import namedtuple
 from datetime import datetime, timezone
 from http.client import HTTPException
 from io import BytesIO
@@ -89,6 +91,7 @@ VERSION = "20261221.1"
 TRANCO_URL = "https://tranco-list.eu/top-1m.csv.zip"
 DEFAULT_DB = os.path.expanduser("~/.dns-e2e-check.sqlite3")
 RESOLV_CONF = "/etc/resolv.conf"
+DNS_PORT = 53
 
 # Corpus slice: second quarter of the top-1M list.
 SLICE_START = 250_001
@@ -177,8 +180,51 @@ def answers_readable(data, pos, count):
     return True
 
 
+# The resolver under test: as it was given, its address family, and its
+# address in the form the socket functions of that family take.
+Resolver = namedtuple("Resolver", "text family address")
+
+
+def zone_number(zone):
+    """The number of network interface ZONE, given by name or number."""
+    try:
+        if zone.isdecimal():
+            socket.if_indextoname(int(zone))
+            return int(zone)
+        return socket.if_nametoindex(zone)
+    except (OSError, OverflowError):
+        raise ValueError("its zone '%s' is not a network interface of this "
+                         "computer" % zone)
+
+
+def find_resolver(text):
+    """Return the Resolver for address TEXT; ValueError says why it cannot be used."""
+    plain, percent, zone = text.partition("%")
+    try:
+        address = ipaddress.ip_address(plain)
+    except ValueError:
+        address = None
+    if address is None:
+        try:
+            found = socket.getaddrinfo(text, DNS_PORT, type=socket.SOCK_DGRAM)
+        except (OSError, UnicodeError) as exc:
+            raise ValueError(str(exc))
+        # A name with both kinds of address is asked over IPv4.
+        found.sort(key=lambda entry: entry[0] != socket.AF_INET)
+        return Resolver(text, found[0][0], found[0][4])
+    if address.version == 4:
+        if percent:
+            raise ValueError("an IPv4 address has no zone")
+        return Resolver(text, socket.AF_INET, (plain, DNS_PORT))
+    if address.is_link_local and not percent:
+        raise ValueError("a link-local address needs the network interface "
+                         "after it, such as '%s%%eth0'" % plain)
+    return Resolver(text, socket.AF_INET6,
+                    (plain, DNS_PORT, 0, zone_number(zone) if percent else 0))
+
+
 def dns_query(name, server, timeout=5.0, qtype=1):
-    """Send a single A query over UDP. Returns a result dict.
+    """Send a single A query over UDP to the Resolver SERVER. Returns a dict.
 
     Sets RD (recursion desired) and AD (request DNSSEC validation status).
     """
@@ -188,11 +234,12 @@ def dns_query(name, server, timeout=5.0, qtype=1):
     question = encode_qname(name) + struct.pack(">HH", qtype, 1)
     packet = header + question
 
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.settimeout(timeout)
+    sock = None
     started = time.monotonic()
     try:
-        sock.sendto(packet, (server, 53))
+        sock = socket.socket(server.family, socket.SOCK_DGRAM)
+        sock.settimeout(timeout)
+        sock.sendto(packet, server.address)
         while True:
             # The timeout covers the whole wait, not each stray datagram.
             left = started + timeout - time.monotonic()
@@ -210,7 +257,8 @@ def dns_query(name, server, timeout=5.0, qtype=1):
         return {"status": "ERROR:%s" % exc, "rcode": None, "answers": 0,
                 "ad": False, "ms": (time.monotonic() - started) * 1000.0}
     finally:
-        sock.close()
+        if sock:
+            sock.close()
 
     _, rflags, _, ancount, _, _ = struct.unpack(">HHHHHH", data[:12])
     rcode = rflags & 0x000F
@@ -249,9 +297,9 @@ def system_resolvers(path=RESOLV_CONF):
     return servers
 
 
-def resolver_note(addr):
+def resolver_note(server):
     """Flag resolvers that aren't the LAN resolver we think we're testing."""
-    if addr.startswith("127.") or addr == "::1":
+    if ipaddress.ip_address(server.address[0].partition("%")[0]).is_loopback:
         return ("local stub — this tests the stub resolver, not the LAN resolver. "
                 "Use --resolver to target that one directly.")
     return None
@@ -421,8 +469,15 @@ def cmd_run(args):
             print("Note: %s lists %d nameservers (%s); testing the first."
                   % (RESOLV_CONF, len(found), ", ".join(found)))
 
+    try:
+        server = find_resolver(resolver)
+    except ValueError as exc:
+        print("Cannot use the resolver '%s' (from '%s'): %s"
+              % (resolver, source, exc), file=sys.stderr)
+        return 2 if args.resolver is not None else 1
+
     print("Resolver under test: %s   (from %s)" % (resolver, source))
-    warn = resolver_note(resolver)
+    warn = resolver_note(server)
     if warn:
         print("WARNING: %s" % warn)
     print("=" * 68)
@@ -432,7 +487,7 @@ def cmd_run(args):
 
     # --- control 1: resolver liveness (should not leave the box)
     name = "%s.invalid" % random_label(16)
-    r = dns_query(name, resolver, args.timeout)
+    r = dns_query(name, server, args.timeout)
     ok = r["rcode"] == 3
     print("[control] resolver alive   %-9s %7.1f ms  %s"
           % (r["status"], r["ms"], "OK" if ok else "UNEXPECTED"))
@@ -444,7 +499,7 @@ def cmd_run(args):
 
     # --- control 2: full chain (must reach .com authoritative servers)
     name = "%s.com" % random_label(32)
-    r = dns_query(name, resolver, args.timeout)
+    r = dns_query(name, server, args.timeout)
     ok = r["rcode"] == 3
     print("[control] full chain       %-9s %7.1f ms  %s%s"
           % (r["status"], r["ms"], "OK" if ok else "UNEXPECTED",
@@ -462,7 +517,7 @@ def cmd_run(args):
     failed_controls = failed
     dead = []
     for row in rows:
-        r = query_with_retry(row["name"], resolver, args.timeout, args.retries)
+        r = query_with_retry(row["name"], server, args.timeout, args.retries)
         flag = "  [AD]" if r["ad"] else ""
         mark_used = True
 

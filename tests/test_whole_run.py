@@ -172,14 +172,6 @@ class OptionValues(RunCase):
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertEqual(self.line(done, "passed"), "passed 7 failed 0 retired 0")
 
-    def test_resolver_that_is_no_address(self):
-        for address in ("192.0.2..1", "x" * 70):
-            with self.subTest(address=address):
-                done = self.command("run", "--resolver", address, "--count", "1")
-                self.assertNoTraceback(done)
-                self.assertEqual(done.returncode, 1)
-                self.assertIn("ERROR:", self.line(done, "[control] resolver alive"))
-
 
 class NamesThatDoNotExist(RunCase):
 

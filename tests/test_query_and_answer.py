@@ -24,7 +24,8 @@ class AnswerCase(ScriptCase):
         """What dns_query returns when the resolver sends ANSWER(query)."""
         server = self.resolver(lambda packet, number: answer(packet))
         self.program = self.load(server.port)
-        return self.program.dns_query(name, "127.0.0.1", timeout)
+        return self.program.dns_query(
+            name, self.program.find_resolver("127.0.0.1"), timeout)
 
     def ask_ignored(self, answer):
         """For answers that must not be taken: a short wait, then TIMEOUT."""

@@ -72,18 +72,18 @@ def reply_to(packet, rcode=NOERROR, records=(), flags=0x8180, txid=None,
 # -------------------------------------------------------- stand-in resolver
 
 class StandInResolver:
-    """A UDP server on 127.0.0.1, on a port the system picks.
+    """A UDP server on 127.0.0.1 (or ::1), on a port the system picks.
 
     ANSWER is called with the query and its number (from 1) and returns the
     datagrams to send back: bytes, a list of bytes, or None for silence.
     """
 
-    def __init__(self, answer):
+    def __init__(self, answer, family=socket.AF_INET):
         self.answer = answer
         self.asked = []
         self.problems = []
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.bind(("127.0.0.1", 0))
+        self.sock = socket.socket(family, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1" if family == socket.AF_INET else "::1", 0))
         self.sock.settimeout(0.1)
         self.port = self.sock.getsockname()[1]
         self.stopping = threading.Event()
@@ -143,8 +143,8 @@ class ScriptCase(unittest.TestCase):
             handle.write(data)
         return self.path(name)
 
-    def resolver(self, answer):
-        server = StandInResolver(answer)
+    def resolver(self, answer, family=socket.AF_INET):
+        server = StandInResolver(answer, family)
         self.addCleanup(server.stop)
         return server
 
@@ -157,7 +157,7 @@ class ScriptCase(unittest.TestCase):
                  "RESOLV_CONF = %r" % self.resolv_conf),
                 ('TRANCO_URL = "https://tranco-list.eu/top-1m.csv.zip"',
                  "TRANCO_URL = %r" % ("file://" + self.list_file)),
-                ("(server, 53)", "(server, %d)" % port)):
+                ("DNS_PORT = 53", "DNS_PORT = %d" % port)):
             if text.count(old) != 1:
                 raise AssertionError("not found once in the script: %r" % old)
             text = text.replace(old, new)
