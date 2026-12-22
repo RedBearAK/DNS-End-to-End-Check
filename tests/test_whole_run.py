@@ -151,6 +151,34 @@ class RetryAfterATimeout(RunCase):
                          "passed 5 failed 2 retired 0 slow 1")
 
 
+class OptionValues(RunCase):
+
+    def test_values_out_of_range_are_refused(self):
+        for option, value in (("--count", "-1"), ("--count", "9" * 25),
+                              ("--retries", "-1"), ("--timeout", "-3"),
+                              ("--timeout", "0"), ("--timeout", "nan"),
+                              ("--timeout", "1e300"), ("--timeout", "soon")):
+            with self.subTest(option=option, value=value):
+                done = self.run_against(healthy, "%s=%s" % (option, value))
+                self.assertEqual(done.returncode, 2, done.stdout)
+                self.assertIn("argument %s: " % option, done.stderr)
+                self.assertEqual(self.server.asked, [])
+
+    def test_values_at_the_limits_are_taken(self):
+        done = self.run_against(healthy, "--count", "250000", "--retries", "0",
+                                "--timeout", "3600")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(self.line(done, "passed"), "passed 7 failed 0 retired 0")
+
+    def test_resolver_that_is_no_address(self):
+        for address in ("192.0.2..1", "x" * 70):
+            with self.subTest(address=address):
+                done = self.command("run", "--resolver", address, "--count", "1")
+                self.assertNoTraceback(done)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("ERROR:", self.line(done, "[control] resolver alive"))
+
+
 # --- next group ---
 
 if __name__ == "__main__":

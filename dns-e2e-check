@@ -562,6 +562,22 @@ def cmd_reset(args):
     return 0
 
 
+def whole_number(text):
+    """An option's count, from 0 to the size of the corpus slice."""
+    most = SLICE_END - SLICE_START + 1
+    if not 0 <= int(text) <= most:
+        raise argparse.ArgumentTypeError("'%s' is not from 0 to %d" % (text, most))
+    return int(text)
+
+
+def seconds(text):
+    """An option's time: more than 0 and at most an hour."""
+    if not 0 < float(text) <= 3600:
+        raise argparse.ArgumentTypeError(
+            "'%s' is not more than 0 and at most 3600" % text)
+    return float(text)
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="End-to-end DNS verification using never-before-queried domains.")
@@ -572,10 +588,10 @@ def main():
     ap.add_argument("--resolver", default=None,
                     help="resolver to test (default: first nameserver in %s, "
                          "i.e. whatever DHCP handed this machine)" % RESOLV_CONF)
-    ap.add_argument("--count", type=int, default=5, help="test domains per run")
-    ap.add_argument("--timeout", type=float, default=10.0,
+    ap.add_argument("--count", type=whole_number, default=5, help="test domains per run")
+    ap.add_argument("--timeout", type=seconds, default=10.0,
                     help="per-attempt query timeout in seconds (default 10; raise on slow links)")
-    ap.add_argument("--retries", type=int, default=1,
+    ap.add_argument("--retries", type=whole_number, default=1,
                     help="retries after a timeout (default 1)")
     ap.add_argument("--force", action="store_true", help="rebuild corpus on init")
     args = ap.parse_args()
