@@ -568,6 +568,38 @@ class FirstRunWithoutNames(ScriptCase):
         self.assertEqual(code, 0, shown)
 
 
+class StartingTheCorpusAgain(RunCase):
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.run_against(healthy, "--count", "4").returncode, 0)
+
+    def used(self):
+        with closing(sqlite3.connect(self.database)) as connection:
+            return connection.execute("SELECT COUNT(*) FROM domains "
+                                      "WHERE used_at IS NOT NULL").fetchone()[0]
+
+    def test_refused_resolver_changes_nothing(self):
+        for options, code in ((("--resolver", "192.0.2..1"), 2), ((), 1)):
+            with self.subTest(options=options):
+                done = self.command("run", *options)
+                self.assertEqual(done.returncode, code)
+                self.assertNotIn("Corpus exhausted", done.stderr)
+                self.assertEqual(self.used(), 4)
+
+    def test_controls_are_asked_first(self):
+        marks = []
+
+        def answer(packet, number):
+            marks.append(self.used())
+            return healthy(packet)
+        done = self.run_against(answer, "--count", "3")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("Corpus exhausted", done.stderr)
+        self.assertEqual(marks[:3], [4, 4, 0])
+        self.assertEqual(len(marks), 5)
+
+
 if __name__ == "__main__":
     unittest.main()
 

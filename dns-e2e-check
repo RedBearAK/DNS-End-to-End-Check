@@ -655,18 +655,11 @@ def cmd_run(args):
 
 def test_run(args, conn, asked):
     """One test run. The ids of the names asked are added to ASKED as it goes."""
-    total = count_names(conn)
-    rows = pick_domains(conn, args.count)
-    if len(rows) < args.count:
-        print("Corpus exhausted — recycling (all domains marked unused).",
-              file=sys.stderr)
-        conn.execute("UPDATE domains SET used_at = NULL WHERE retired = 0")
-        conn.commit()
-        rows = pick_domains(conn, args.count)
-    if args.count and not rows:
+    if args.count and not conn.execute(
+            "SELECT 1 FROM domains WHERE retired = 0 LIMIT 1").fetchone():
         print("No names left to ask for: all %d are retired. "
               "Run '%s init --force' to build a new corpus."
-              % (total, sys.argv[0]), file=sys.stderr)
+              % (count_names(conn), sys.argv[0]), file=sys.stderr)
         return 1
 
     resolver, source = args.resolver, "--resolver"
@@ -724,6 +717,13 @@ def test_run(args, conn, asked):
     print("-" * 68)
 
     # --- corpus domains
+    rows = pick_domains(conn, args.count)
+    if len(rows) < args.count:
+        print("Corpus exhausted — recycling (all domains marked unused).",
+              file=sys.stderr)
+        conn.execute("UPDATE domains SET used_at = NULL WHERE retired = 0")
+        conn.commit()
+        rows = pick_domains(conn, args.count)
     slow = resolved = truncated = 0
     failed_controls = failed
     dead = []
