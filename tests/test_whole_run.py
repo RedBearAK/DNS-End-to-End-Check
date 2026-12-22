@@ -326,7 +326,7 @@ class Waiting(RunCase):
         waiting = [line for line in done.stdout.splitlines() if "waiting" in line]
         self.assertEqual(waiting, [
             "  ... waiting for resolver '127.0.0.1' to answer for '%s': try 1 of 2, "
-            "2 s so far, gives up after 2.6 s" % name])
+            "2 s so far, this try ends after 2.6 s and another one follows" % name])
         self.assertNotIn("\r", done.stdout)
 
     def test_lines_repeat_across_tries(self):
@@ -451,7 +451,7 @@ class QuotedValues(RunCase):
     def test_no_answer(self):
         done = self.run_against(lambda packet, number: None, "--timeout", "0.3",
                                 "--count", "1", "--retries", "0")
-        self.assertIn("  - '%s' -> no answer after 1 attempts (0.3s each)"
+        self.assertIn("  - '%s' -> no answer after 1 attempt (0.3s)"
                       % self.server.asked[2], done.stdout.splitlines())
 
     def test_other_commands(self):
@@ -638,6 +638,31 @@ class OutputThatTakesOnlyAscii(RunCase):
         done = self.command("stats", "--db", other)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("donn\\xe9es.db", done.stdout)
+
+
+class WordsAboutTries(RunCase):
+
+    def test_waiting_line_says_what_follows_the_try(self):
+        program = self.load(self.resolver(lambda packet, number: None).port)
+        program.NOTE_AFTER, program.NOTE_EVERY = 0.2, 0.5
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            program.query_with_retry("quiet-place.example",
+                                     program.find_resolver("127.0.0.1"), 0.5, 2)
+        self.assertEqual(
+            [line.partition(" so far, ")[2] for line in out.getvalue().splitlines()],
+            ["this try ends after 0.5 s and another one follows",
+             "this try ends after 0.5 s and another one follows",
+             "this last try ends after 0.5 s"])
+
+    def test_failure_note_for_one_try_and_for_more(self):
+        for retries, words in (("0", "1 attempt (0.2s)"),
+                               ("1", "2 attempts (0.2s each)"),
+                               ("3", "4 attempts (0.2s each)")):
+            with self.subTest(retries=retries):
+                done = self.run_against(lambda packet, number: None, "--timeout", "0.2",
+                                        "--count", "1", "--retries", retries)
+                self.assertIn("  - '%s' -> no answer after %s"
+                              % (self.server.asked[2], words), done.stdout.splitlines())
 
 
 if __name__ == "__main__":

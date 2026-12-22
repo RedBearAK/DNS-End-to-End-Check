@@ -275,10 +275,12 @@ class WaitNote:
         self.due = time.monotonic() + NOTE_AFTER
 
     def say(self, waited):
+        end = ("this try ends after %g s and another one follows"
+               if self.current < self.tries else "this last try ends after %g s")
         print("  ... waiting for resolver '%s' to answer for '%s': try %d of %d, "
-              "%.0f s so far, gives up after %g s"
+              "%.0f s so far, %s"
               % (self.server.text, self.name, self.current, self.tries, waited,
-                 self.timeout), flush=True)
+                 end % self.timeout), flush=True)
         self.due = time.monotonic() + NOTE_EVERY
 
 
@@ -737,8 +739,10 @@ def test_run(args, conn, asked):
         if r["status"] == "TIMEOUT":
             # Timed out on every attempt — genuinely unreachable.
             verdict, failed = "NO ANSWER", failed + 1
-            notes.append("'%s' -> no answer after %d attempts (%gs each)"
-                         % (row["name"], r["attempts"], args.timeout))
+            notes.append("'%s' -> no answer after %d attempt%s (%gs%s)"
+                         % (row["name"], r["attempts"],
+                            *(("", args.timeout, "") if r["attempts"] == 1
+                              else ("s", args.timeout, " each"))))
             mark_used = False
         elif r["status"] == "TRUNCATED":
             verdict, truncated = "truncated, not judged", truncated + 1
