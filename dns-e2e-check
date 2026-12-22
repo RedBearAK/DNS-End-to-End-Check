@@ -901,6 +901,7 @@ def test_run(args, conn):
     print("=" * 68)
 
     passed = failed = retired = 0
+    timed_out = False       # whether any question did
     notes = []
 
     # --- control 1: resolver liveness (should not leave the box)
@@ -911,6 +912,7 @@ def test_run(args, conn):
           % (r["status"], r["ms"], "OK" if ok else "UNEXPECTED"))
     if not ok:
         notes.append(control_note("liveness", r))
+        timed_out = r["status"] == "TIMEOUT"
         failed += 1
     else:
         passed += 1
@@ -924,6 +926,7 @@ def test_run(args, conn):
              "  [AD]" if r["ad"] else ""))
     if not ok:
         notes.append(control_note("chain", r))
+        timed_out = timed_out or r["status"] == "TIMEOUT"
         failed += 1
     else:
         passed += 1
@@ -940,6 +943,7 @@ def test_run(args, conn):
         r = query_with_retry(row["name"], server, args.timeout, args.retries)
         flag = "  [AD]" if r["ad"] else ""
         mark_used = True
+        timed_out = timed_out or r["first_timeout"]
 
         if r["status"] == "TIMEOUT":
             # Timed out on every attempt — genuinely unreachable.
@@ -1030,7 +1034,7 @@ def test_run(args, conn):
     if dead and not all_dead:
         print("\nNot retired: %d names the resolver says do not exist, because no other\n"
               "name resolved in this run." % len(dead))
-    if unexplained:
+    if unexplained and timed_out:
         print("\nBefore assuming the resolver is broken, check whether every\n"
               "successful query in this run was also slow. If so, raise --timeout\n"
               "rather than chasing a fault: these domains may simply have distant\n"

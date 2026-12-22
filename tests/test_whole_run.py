@@ -684,7 +684,7 @@ class OutputThatTakesOnlyAscii(RunCase):
         for count in ("2", "3"):        # the second one starts the corpus again
             done = self.run_against(answer, "--count", count, "--db", other)
             self.assertEqual(done.returncode, 1, done.stderr)
-            self.assertIn("Before assuming the resolver", done.stdout)
+            self.assertIn("FAILURES:", done.stdout)
         self.assertIn("b\\xfccher.example", done.stdout)
         self.assertIn("\\u5e97.example", done.stdout)
         done = self.command("stats", "--db", other)
@@ -1096,6 +1096,25 @@ class LongNames(StopCase):
         self.assertEqual(shown, set(names[:3]) | {
             "a-much-longer-longer-longer-longer-...", "one-character-too-many-for-it-.exam..."})
         self.assertEqual(self.used(), set(names))
+
+
+class HintAboutTheTimeout(RunCase):
+
+    def test_only_after_a_question_that_timed_out(self):
+        """In a run with a failed name; which question timed out makes no difference."""
+        for silent, hint in ((None, False), (1, True), (2, True), (4, True)):
+            with self.subTest(silent=silent):
+                self.assertEqual(self.command("init", "--force").returncode, 0)
+
+                def answer(packet, number, silent=silent):
+                    if number == silent:
+                        return None
+                    return (reply_to(packet, SERVFAIL) if number == 5
+                            else healthy(packet))
+                done = self.run_against(answer, "--timeout", "0.4", "--count", "4")
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("-> SERVFAIL", done.stdout)
+                self.assertEqual("raise --timeout" in done.stdout, hint, done.stdout)
 
 
 if __name__ == "__main__":
