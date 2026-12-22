@@ -466,6 +466,35 @@ class PlaceOfTheDatabase(CorpusCase):
         self.assertIn("Cannot use the database '%s': " % self.database, done.stderr)
 
 
+class DamageBehindTheWindow(CorpusCase):
+
+    def test_archive_is_refused_and_the_corpus_kept(self):
+        """The checksum in a zip covers the whole list, so all of it is read."""
+        self.few_names(7)
+        rows = list_rows()
+        write_list(self.list_file, rows, method=zipfile.ZIP_STORED)
+        with open(self.list_file, "r+b") as handle:
+            content = handle.read()
+            for place, name in ((-2, list_name(501499)), (0, list_name(500002))):
+                with self.subTest(place=place):
+                    handle.seek(content.index(name.encode()))
+                    handle.write(b"SITE")
+                    handle.flush()
+                    done = self.command("init", "--force")
+                    self.assertNoTraceback(done)
+                    self.assertEqual(done.returncode, 1, done.stdout)
+                    self.assertIn("Bad CRC-32", done.stderr)
+                    self.assertEqual(self.query("SELECT COUNT(*) FROM domains"), [(7,)])
+                    handle.seek(0)
+                    handle.write(content)
+
+    def test_rows_need_not_be_in_order(self):
+        self.build(["900001,far.example", "250004,early.example", "3,near.example",
+                    "500001,just-out.example", "499998,late.example"])
+        self.assertEqual(self.query("SELECT rank FROM domains ORDER BY rank"),
+                         [(250004,), (499998,)])
+
+
 if __name__ == "__main__":
     unittest.main()
 

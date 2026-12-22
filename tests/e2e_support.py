@@ -156,11 +156,11 @@ class StandInSite:
 
 # ------------------------------------------------------- script and folder
 
-def write_list(path, rows, member="top-1m.csv"):
+def write_list(path, rows, member="top-1m.csv", method=zipfile.ZIP_DEFLATED):
     """A zip like the published list, holding ROWS (text lines or bytes)."""
     text = b"".join((row if isinstance(row, bytes) else row.encode()) + b"\r\n"
                     for row in rows)
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(path, "w", method) as archive:
         archive.writestr(member, text)
 
 

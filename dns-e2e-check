@@ -533,7 +533,11 @@ def download(url):
 
 
 def read_list(blob):
-    """Return the (name, rank) rows of the corpus slice from the zipped list."""
+    """Return the (name, rank) rows of the corpus slice from the zipped list.
+
+    The list is read to its end, past the slice: only then does zipfile compare
+    the checksum, so that a damaged archive is refused.
+    """
     rows = []
     with zipfile.ZipFile(BytesIO(blob)) as zf:
         if not zf.namelist():
@@ -545,13 +549,12 @@ def read_list(blob):
                 try:
                     rank_s, name = line.decode().strip().split(",", 1)
                     rank = int(rank_s)
+                    if not SLICE_START <= rank <= SLICE_END:
+                        continue
                     encode_qname(name)      # a name that can be asked for
                 except ValueError:
                     continue
-                if SLICE_START <= rank <= SLICE_END:
-                    rows.append((name, rank))
-                elif rank > SLICE_END:
-                    break
+                rows.append((name, rank))
     return rows
 
 
