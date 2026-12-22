@@ -26,8 +26,8 @@ The names and times in this example are made up. What the lines mean is explaine
 You need Linux or a similar system, with Python 3, which most Linux systems already have. Download the program and the small file that goes with it:
 
 ```
-curl -fLO https://github.com/RedBearAK/DNS-End-to-End-Check/releases/download/20261221.5/dns-e2e-check
-curl -fLO https://github.com/RedBearAK/DNS-End-to-End-Check/releases/download/20261221.5/dns-e2e-check.sha256
+curl -fLO https://github.com/RedBearAK/DNS-End-to-End-Check/releases/download/20261222.0/dns-e2e-check
+curl -fLO https://github.com/RedBearAK/DNS-End-to-End-Check/releases/download/20261222.0/dns-e2e-check.sha256
 ```
 
 Check that the download arrived undamaged. This has to print `dns-e2e-check: OK`:
