@@ -84,6 +84,13 @@ class ChoosingTheResolver(ScriptCase):
                 self.assertIn("Use --resolver.", done.stderr)
 
 
+class OtherEncodings(ScriptCase):
+
+    def test_comment_that_is_not_utf_eight(self):
+        path = self.write("resolv.conf", b"# r\xe9seau \xff\nnameserver 192.0.2.61\n")
+        self.assertEqual(self.load().system_resolvers(path), ["192.0.2.61"])
+
+
 # --- next group ---
 
 if __name__ == "__main__":

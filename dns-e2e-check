@@ -234,7 +234,7 @@ def system_resolvers(path=RESOLV_CONF):
     """
     servers = []
     try:
-        with open(path) as fh:
+        with open(path, errors="replace") as fh:
             for line in fh:
                 line = line.strip()
                 if line.startswith("nameserver"):
