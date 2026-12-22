@@ -676,22 +676,27 @@ def refuse_over(limit, size, what, about=""):
 
 @contextmanager
 def repeated(say):
-    """Call SAY every NOTE_EVERY seconds for as long as what is done here takes."""
+    """Call SAY every NOTE_EVERY seconds for as long as what is done here takes.
+
+    A thread of its own does it. An error in SAY ends the lines and nothing else,
+    and however this is left, the thread is told to end.
+    """
     over = threading.Event()
 
     def repeat():
         try:
             while not over.wait(NOTE_EVERY):
                 say()
-        except OSError:
-            pass                # nobody reads it any more
+        except Exception:       # such as a reader that has gone away
+            pass
     thread = threading.Thread(target=repeat, daemon=True)
-    thread.start()
     try:
+        thread.start()          # Ctrl+C may come in the middle of it
         yield
     finally:
         over.set()
-        thread.join()
+        if thread.is_alive():
+            thread.join()
 
 
 def download(url):
@@ -705,9 +710,9 @@ def download(url):
               % (url, mebibytes(size), " of " + mebibytes(announced) if announced else "",
                  DOWNLOAD_SILENCE), file=sys.stderr, flush=True)
     with repeated(say), urlopen(request, timeout=DOWNLOAD_SILENCE) as resp:
-        announced = resp.headers.get("Content-Length")
-        if announced is not None:
-            announced = int(announced)
+        told = resp.headers.get("Content-Length")
+        if told is not None:
+            announced = int(told)
             refuse_over(MAX_DOWNLOAD, announced, "the download")
         while True:
             part = resp.read(16384)

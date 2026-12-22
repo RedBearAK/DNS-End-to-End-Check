@@ -414,6 +414,95 @@ class Download(CorpusCase):
         self.assertNotIn("still downloading", self.command("init").stderr)
 
 
+class LinesDuringADownload(CorpusCase):
+    """They come from a thread, which must not be noticed in any other way."""
+
+    def setUp(self):
+        super().setUp()
+        self.limit_time(READ_LIMIT)
+        self.program = self.load()
+        self.program.NOTE_EVERY = 0.05
+        hook = mock.patch.object(threading, "excepthook")
+        self.shown = hook.start()           # called for what would be a traceback
+        self.addCleanup(hook.stop)
+        self.threads = []
+        real = threading.Thread
+
+        def kept(*values, **options):
+            self.threads.append(real(*values, **options))
+            return self.threads[-1]
+        self.thread_class = real
+        self.patched = mock.patch.object(self.program.threading, "Thread", kept)
+
+    def assertOver(self):
+        self.assertEqual(len(self.threads), 1)
+        if self.threads[0].ident is not None:
+            self.threads[0].join(timeout=5)
+        self.assertFalse(self.threads[0].is_alive())
+        self.shown.assert_not_called()
+
+    def test_error_in_a_line_ends_only_the_lines(self):
+        for error in (OSError("gone"), ValueError("closed"), TypeError("odd"),
+                      RuntimeError("odd")):
+            with self.subTest(error=error):
+                calls, called = [], threading.Event()
+                self.threads.clear()
+
+                def say(error=error):
+                    calls.append(1)
+                    called.set()
+                    raise error
+                with self.patched, self.program.repeated(say):
+                    self.assertTrue(called.wait(timeout=5))
+                    time.sleep(0.2)
+                self.assertEqual(len(calls), 1)
+                self.assertOver()
+
+    def test_thread_ends_however_the_work_ends(self):
+        for error in (KeyboardInterrupt(), SystemExit(3), MemoryError(), ValueError("odd")):
+            with self.subTest(error=error):
+                self.threads.clear()
+                with self.assertRaises(type(error)):
+                    with self.patched, self.program.repeated(lambda: None):
+                        raise error
+                self.assertOver()
+
+    def test_ctrl_c_while_the_thread_is_started(self):
+        real = self.thread_class.start
+
+        def before(thread):
+            raise KeyboardInterrupt
+
+        def after(thread):
+            real(thread)
+            raise KeyboardInterrupt
+        for start in (before, after):
+            with self.subTest(start=start.__name__):
+                self.threads.clear()
+                with mock.patch.object(self.thread_class, "start", start), self.patched:
+                    with self.assertRaises(KeyboardInterrupt):
+                        with self.program.repeated(lambda: None):
+                            self.fail("the start was not interrupted")
+                self.assertOver()
+
+    def test_line_while_the_announced_size_is_read(self):
+        """The header is text; no line may meet it before it is a number."""
+        class SlowNumber(str):
+            def __int__(self):
+                time.sleep(0.3)
+                return 7
+
+        class Response(io.BytesIO):
+            headers = {"Content-Length": SlowNumber("7"), "Last-Modified": ""}
+        with mock.patch.object(self.program, "urlopen",
+                               return_value=Response(b"content")), self.patched, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.program.download("http://list.example/"),
+                             (b"content", None))
+        self.assertGreaterEqual(err.getvalue().count(": 0.0 MiB so far"), 2)
+        self.assertOver()
+
+
 class PlaceOfTheDatabase(CorpusCase):
 
     def setUp(self):
