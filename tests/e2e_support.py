@@ -1,0 +1,192 @@
+"""Shared parts of the tests: a copy of the script, a stand-in resolver.
+
+The script under test is a copy in the test's own temporary folder, with its
+three fixed places pointed away from the real system: the resolv.conf file,
+the address of the list, and port 53. Its default database is under the home
+folder, so the copy is loaded or started with HOME set to that folder too.
+Nothing here uses the network beyond 127.0.0.1.
+"""
+
+import importlib.util
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import zipfile
+from importlib.machinery import SourceFileLoader
+from unittest import mock
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+SCRIPT = os.path.join(os.path.dirname(HERE), "dns-e2e-check")
+
+NOERROR, FORMERR, SERVFAIL, NXDOMAIN, REFUSED = 0, 1, 2, 3, 5
+
+COMMAND_LIMIT = 60      # seconds any started command may take
+
+
+# ------------------------------------------------------------- DNS messages
+
+def wire_name(name):
+    return b"".join(bytes([len(label)]) + label.encode()
+                    for label in name.split(".")) + b"\x00"
+
+
+def question_name(packet):
+    """The name asked for in a query the script sent."""
+    labels, pos = [], 12
+    while packet[pos]:
+        labels.append(packet[pos + 1:pos + 1 + packet[pos]].decode())
+        pos += 1 + packet[pos]
+    return ".".join(labels)
+
+
+def address_record(address, owner=b"\xc0\x0c"):
+    """An A record; the owner is by default a pointer to the question."""
+    return (owner + struct.pack(">HHIH", 1, 1, 300, 4)
+            + socket.inet_aton(address))
+
+
+def alias_record(target, owner=b"\xc0\x0c"):
+    data = wire_name(target)
+    return owner + struct.pack(">HHIH", 5, 1, 300, len(data)) + data
+
+
+def reply_to(packet, rcode=NOERROR, records=(), flags=0x8180, txid=None,
+             question=None, claimed=None):
+    """A reply to PACKET. FLAGS default to response, RD and RA."""
+    if txid is None:
+        txid = struct.unpack(">H", packet[:2])[0]
+    if question is None:
+        question = packet[12:]
+    count = len(records) if claimed is None else claimed
+    header = struct.pack(">HHHHHH", txid, flags | rcode, 1 if question else 0,
+                         count, 0, 0)
+    return header + question + b"".join(records)
+
+
+# -------------------------------------------------------- stand-in resolver
+
+class StandInResolver:
+    """A UDP server on 127.0.0.1, on a port the system picks.
+
+    ANSWER is called with the query and its number (from 1) and returns the
+    datagrams to send back: bytes, a list of bytes, or None for silence.
+    """
+
+    def __init__(self, answer):
+        self.answer = answer
+        self.asked = []
+        self.problems = []
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.settimeout(0.1)
+        self.port = self.sock.getsockname()[1]
+        self.stopping = threading.Event()
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
+
+    def serve(self):
+        while not self.stopping.is_set():
+            try:
+                packet, client = self.sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            try:
+                self.asked.append(question_name(packet))
+                out = self.answer(packet, len(self.asked))
+                if isinstance(out, bytes):
+                    out = [out]
+                for datagram in out or []:
+                    self.sock.sendto(datagram, client)
+            except Exception as exc:        # reported by stop()
+                self.problems.append(exc)
+
+    def stop(self):
+        self.stopping.set()
+        self.thread.join(timeout=10)
+        self.sock.close()
+        if self.problems:
+            raise AssertionError("stand-in resolver: %r" % self.problems)
+
+
+# ------------------------------------------------------- script and folder
+
+def write_list(path, rows, member="top-1m.csv"):
+    """A zip like the published list, holding ROWS (text lines or bytes)."""
+    text = b"".join((row if isinstance(row, bytes) else row.encode()) + b"\r\n"
+                    for row in rows)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(member, text)
+
+
+class ScriptCase(unittest.TestCase):
+    """A test with its own folder, used as home folder by the script."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix="dns-e2e-test-")
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.resolv_conf = self.path("resolv.conf")
+        self.list_file = self.path("list.zip")
+        self.database = self.path(".dns-e2e-check.sqlite3")
+
+    def path(self, name):
+        return os.path.join(self.folder, name)
+
+    def write(self, name, content):
+        data = content if isinstance(content, bytes) else content.encode()
+        with open(self.path(name), "wb") as handle:
+            handle.write(data)
+        return self.path(name)
+
+    def resolver(self, answer):
+        server = StandInResolver(answer)
+        self.addCleanup(server.stop)
+        return server
+
+    def script_copy(self, port=9):
+        """The script with its fixed places pointed into the test."""
+        with open(SCRIPT, encoding="utf-8") as handle:
+            text = handle.read()
+        for old, new in (
+                ('RESOLV_CONF = "/etc/resolv.conf"',
+                 "RESOLV_CONF = %r" % self.resolv_conf),
+                ('TRANCO_URL = "https://tranco-list.eu/top-1m.csv.zip"',
+                 "TRANCO_URL = %r" % ("file://" + self.list_file)),
+                ("(server, 53)", "(server, %d)" % port)):
+            if text.count(old) != 1:
+                raise AssertionError("not found once in the script: %r" % old)
+            text = text.replace(old, new)
+        copy = self.path("dns-e2e-check")
+        with open(copy, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return copy
+
+    def load(self, port=9):
+        """The copy as a module, for tests of single functions."""
+        loader = SourceFileLoader("dns_e2e_check", self.script_copy(port))
+        spec = importlib.util.spec_from_loader("dns_e2e_check", loader)
+        module = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(os.environ, {"HOME": self.folder}):
+            loader.exec_module(module)
+        self.assertEqual(module.DEFAULT_DB, self.database)
+        return module
+
+    def command(self, *arguments, port=9):
+        """Run the copy as a user would; returns the finished process."""
+        return subprocess.run(
+            [sys.executable, self.script_copy(port)] + list(arguments),
+            cwd=self.folder, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            universal_newlines=True, encoding="utf-8", timeout=COMMAND_LIMIT,
+            env={"HOME": self.folder, "PATH": os.defpath,
+                 "LC_ALL": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"})
+
+    def assertNoTraceback(self, done):
+        self.assertNotIn("Traceback", done.stderr)
+
+# End of File #
