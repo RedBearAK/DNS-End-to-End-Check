@@ -94,6 +94,7 @@ import sqlite3
 import string
 import struct
 import sys
+import threading
 import time
 import zipfile
 from collections import namedtuple
@@ -609,12 +610,37 @@ def refuse_over(limit, size, what, about=""):
                          % (what, about, mebibytes(size), mebibytes(limit)))
 
 
+@contextmanager
+def repeated(say):
+    """Call SAY every NOTE_EVERY seconds for as long as what is done here takes."""
+    over = threading.Event()
+
+    def repeat():
+        try:
+            while not over.wait(NOTE_EVERY):
+                say()
+        except OSError:
+            pass                # nobody reads it any more
+    thread = threading.Thread(target=repeat, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        over.set()
+        thread.join()
+
+
 def download(url):
     """Return what URL holds and its Last-Modified date in ISO form, or None."""
     request = Request(url, headers={"User-Agent": "dns-e2e-check/" + VERSION})
-    parts, size = [], 0
-    due = time.monotonic() + NOTE_EVERY
-    with urlopen(request, timeout=DOWNLOAD_SILENCE) as resp:
+    parts, size, announced = [], 0, None
+
+    def say():
+        print("  ... still downloading '%s': %s%s so far, ends when all of it is here or "
+              "when nothing arrives for %d s"
+              % (url, mebibytes(size), " of " + mebibytes(announced) if announced else "",
+                 DOWNLOAD_SILENCE), file=sys.stderr, flush=True)
+    with repeated(say), urlopen(request, timeout=DOWNLOAD_SILENCE) as resp:
         announced = resp.headers.get("Content-Length")
         if announced is not None:
             announced = int(announced)
@@ -627,10 +653,6 @@ def download(url):
             size += len(part)
             if size > MAX_DOWNLOAD:
                 refuse_over(MAX_DOWNLOAD, size, "the download", "over ")
-            if time.monotonic() >= due:
-                print("  ... still downloading, %s so far" % mebibytes(size),
-                      file=sys.stderr, flush=True)
-                due = time.monotonic() + NOTE_EVERY
         try:
             date = parsedate_to_datetime(resp.headers["Last-Modified"]).isoformat()
         except (TypeError, ValueError, IndexError, OverflowError):

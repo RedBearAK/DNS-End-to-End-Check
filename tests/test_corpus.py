@@ -12,6 +12,8 @@ import os
 import sqlite3
 import stat
 import struct
+import threading
+import time
 import unittest
 import zipfile
 from contextlib import closing
@@ -387,14 +389,29 @@ class Download(CorpusCase):
         self.offer(self.zipped(rows), limits=[("MAX_UNPACKED", 500, size - 1)])
         self.assertRefused("the unpacked list is ", " are accepted")
 
-    def test_slow_download_reports_progress(self):
+    def test_silent_download_says_what_it_waits_for(self):
+        """Also before the server sends anything, and while nothing arrives."""
         program = self.load()
-        program.NOTE_EVERY = 0
-        site = self.offer(b"\x03" * 40000)
+        program.NOTE_EVERY = 0.2
         with contextlib.redirect_stderr(io.StringIO()) as err:
-            blob, date = program.download(site.address)
-        self.assertEqual((len(blob), date), (40000, None))
-        self.assertIn("  ... still downloading, 0.0 MiB so far", err.getvalue())
+            for sent, headers in ((3145728, ()), (2097152, [("Content-Length", None)])):
+                site = StandInSite(b"\x03" * sent, headers, lambda: time.sleep(0.7))
+                self.addCleanup(site.stop)
+                blob, date = program.download(site.address)
+                self.assertEqual((len(blob), date), (sent, None))
+                shown = err.getvalue().splitlines()
+                for size in (("0.0 MiB", "1.5 MiB of 3.0 MiB") if sent == 3145728
+                             else ("0.0 MiB", "1.0 MiB")):
+                    self.assertGreaterEqual(shown.count(
+                        "  ... still downloading '%s': %s so far, ends when all of it is "
+                        "here or when nothing arrives for 120 s" % (site.address, size)),
+                        2, shown)
+        self.assertEqual([thread.name for thread in threading.enumerate()
+                          if "repeat" in thread.name], [])
+
+    def test_quick_download_has_no_such_line(self):
+        self.offer(self.zipped(["250001,one.example", "250006,two.example"]))
+        self.assertNotIn("still downloading", self.command("init").stderr)
 
 
 class PlaceOfTheDatabase(CorpusCase):

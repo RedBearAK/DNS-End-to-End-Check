@@ -129,10 +129,11 @@ class StandInResolver:
 class StandInSite:
     """A web server on 127.0.0.1 that gives BODY to every request.
 
-    HEADERS replace the usual ones; a value of None leaves that one out.
+    HEADERS replace the usual ones; a value of None leaves that one out. PAUSE is
+    called before anything is sent, and again in the middle of the body.
     """
 
-    def __init__(self, body, headers=()):
+    def __init__(self, body, headers=(), pause=lambda: None):
         self.requests = []
         sent = {"Content-Length": str(len(body))}
         sent.update(headers)
@@ -142,13 +143,16 @@ class StandInSite:
 
             def do_GET(handler):
                 self.requests.append(list(handler.headers.items()))
+                pause()
                 handler.send_response_only(200)
                 for name, value in sent.items():
                     if value is not None:
                         handler.send_header(name, value)
                 handler.end_headers()
                 try:
-                    handler.wfile.write(body)
+                    handler.wfile.write(body[:len(body) // 2])
+                    pause()
+                    handler.wfile.write(body[len(body) // 2:])
                 except OSError:
                     pass        # the script stopped reading
 
