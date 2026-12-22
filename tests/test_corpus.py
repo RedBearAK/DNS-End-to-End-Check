@@ -243,6 +243,28 @@ class NamesThatCannotBeAsked(CorpusCase):
         self.assertIn("retired 2", done.stdout)
 
 
+class DatabaseThatCannotBeUsed(CorpusCase):
+
+    def assertNamed(self, path, *arguments):
+        done = self.command(*arguments)
+        self.assertNoTraceback(done)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("Cannot use the database '%s': " % path, done.stderr)
+
+    def test_corrupt_file_is_named_and_left_alone(self):
+        text = b"these are not the pages of a database, " * 120
+        self.write(".dns-e2e-check.sqlite3", text)
+        for command in ("init", "run", "stats", "reset"):
+            with self.subTest(command=command):
+                self.assertNamed(self.database, command)
+        with open(self.database, "rb") as handle:
+            self.assertEqual(handle.read(), text)
+
+    def test_folder_that_does_not_exist(self):
+        path = self.path("absent/corpus.sqlite3")
+        self.assertNamed(path, "stats", "--db", path)
+
+
 # --- next group ---
 
 if __name__ == "__main__":

@@ -580,12 +580,16 @@ def main():
     ap.add_argument("--force", action="store_true", help="rebuild corpus on init")
     args = ap.parse_args()
 
-    return {
-        "init": cmd_init,
-        "run": cmd_run,
-        "stats": cmd_stats,
-        "reset": cmd_reset,
-    }[args.command](args)
+    try:
+        return {
+            "init": cmd_init,
+            "run": cmd_run,
+            "stats": cmd_stats,
+            "reset": cmd_reset,
+        }[args.command](args)
+    except sqlite3.Error as exc:
+        print("Cannot use the database '%s': %s" % (args.db, exc), file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
