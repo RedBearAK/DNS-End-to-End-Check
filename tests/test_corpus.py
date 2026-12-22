@@ -96,7 +96,7 @@ class Building(CorpusCase):
              ("good-start.example",), ("same-rank.example",)])
 
 
-class Drawing(CorpusCase):
+class DrawingCase(CorpusCase):
 
     def healthy(self, dead=()):
         def answer(packet, number):
@@ -113,6 +113,9 @@ class Drawing(CorpusCase):
                             str(count), port=server.port)
         self.assertNoTraceback(done)
         return done, server.asked[before + 2:]      # after the two controls
+
+
+class Drawing(DrawingCase):
 
     def test_no_name_is_drawn_twice(self):
         self.few_names(11)
@@ -704,6 +707,46 @@ class RowsOfTheList(CorpusCase):
                         contextlib.redirect_stderr(io.StringIO()) as err:
                     self.assertEqual(program.main(), 1)
                 self.assertIn("Could not get the list from", err.getvalue())
+
+
+class FillingUpFromUsedNames(DrawingCase):
+
+    def test_every_name_comes_up_before_any_comes_again(self):
+        """Seven names, three a run: rounds end in the middle of a run."""
+        self.few_names(7)
+        server = self.healthy()
+        everyone = {list_name(rank) for rank in range(250001, 250008)}
+        unused = set(everyone)
+        for turn in range(1, 9):
+            with self.subTest(turn=turn):
+                done, names = self.run_once(server, 3)
+                self.assertEqual(done.returncode, 0, done.stdout)
+                self.assertEqual(len(set(names)), 3, names)
+                if len(unused) >= 3:
+                    self.assertLessEqual(set(names), unused)
+                    self.assertNotIn("Corpus exhausted", done.stderr)
+                    unused -= set(names)
+                else:
+                    self.assertLessEqual(unused, set(names))
+                    self.assertIn("Corpus exhausted", done.stderr)
+                    unused = everyone - set(names)
+                self.assertEqual(
+                    {row[0] for row in self.query(
+                        "SELECT name FROM domains WHERE used_at IS NULL")}, unused)
+
+    def test_retired_names_are_not_released(self):
+        self.few_names(5)
+        self.query("UPDATE domains SET used_at = 'earlier' WHERE rank < 250005")
+        self.query("UPDATE domains SET retired = 1 WHERE rank IN (250002, 250003)")
+        done, names = self.run_once(self.healthy(), 5)
+        self.assertEqual(sorted(names), sorted(
+            list_name(rank) for rank in (250001, 250004, 250005)))
+
+    def test_count_over_the_size_of_an_unused_corpus(self):
+        self.few_names(4)
+        done, names = self.run_once(self.healthy(), 9)
+        self.assertEqual(len(set(names)), 4)
+        self.assertNotIn("Corpus exhausted", done.stderr)
 
 
 if __name__ == "__main__":

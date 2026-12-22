@@ -716,10 +716,24 @@ def cmd_init(args):
 
 
 def pick_domains(conn, count):
-    return conn.execute(
-        "SELECT id, name, rank FROM domains "
-        "WHERE used_at IS NULL AND retired = 0 "
-        "ORDER BY RANDOM() LIMIT ?", (count,)).fetchall()
+    """Return up to COUNT different names, all unused ones before any used one.
+
+    When there are too few unused names, the used ones are released, and the
+    rest is taken from those.
+    """
+    def pick(state, most):
+        return conn.execute(
+            "SELECT id, name, rank FROM domains "
+            "WHERE used_at IS " + state + " AND retired = 0 "
+            "ORDER BY RANDOM() LIMIT ?", (most,)).fetchall()
+    rows = pick("NULL", count)
+    again = pick("NOT NULL", count - len(rows)) if len(rows) < count else []
+    if again:
+        print("Corpus exhausted: recycling (all domains marked unused).",
+              file=sys.stderr)
+        conn.execute("UPDATE domains SET used_at = NULL WHERE retired = 0")
+        conn.commit()
+    return rows + again
 
 
 def wants_download(path):
@@ -842,12 +856,6 @@ def test_run(args, conn, asked):
 
     # --- corpus domains
     rows = pick_domains(conn, args.count)
-    if len(rows) < args.count:
-        print("Corpus exhausted: recycling (all domains marked unused).",
-              file=sys.stderr)
-        conn.execute("UPDATE domains SET used_at = NULL WHERE retired = 0")
-        conn.commit()
-        rows = pick_domains(conn, args.count)
     slow = resolved = truncated = 0
     unexplained = False
     failed_controls = failed
