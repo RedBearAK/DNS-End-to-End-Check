@@ -842,13 +842,13 @@ class FileOfTheOptionMissing(CorpusCase):
     def test_database_without_names(self):
         self.few_names(2)
         self.query("DELETE FROM domains")
-        self.assertIn("Corpus is empty. Run '%s init --db ./x.db' first."
-                      % self.path("dns-e2e-check"),
-                      self.empty_copy("./x.db").stderr)
-
-    def empty_copy(self, name):
-        os.rename(self.database, self.path(name))
-        return self.command("run", "--db", name)
+        os.rename(self.database, self.path("x.db"))
+        for command in ("run", "stats"):
+            with self.subTest(command=command):
+                done = self.command(command, "--db", "./x.db")
+                self.assertEqual((done.returncode, done.stdout), (1, ""))
+                self.assertEqual(done.stderr, "Corpus is empty. Run '%s init --db ./x.db' "
+                                 "first.\n" % self.path("dns-e2e-check"))
 
 
 class CommandForANewCorpus(CorpusCase):

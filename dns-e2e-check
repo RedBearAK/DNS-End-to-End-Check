@@ -591,6 +591,11 @@ def say_no_database(path):
           file=sys.stderr)
 
 
+def say_empty(path):
+    print("Corpus is empty. Run '%s' first." % own_command(path, "init"),
+          file=sys.stderr)
+
+
 def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -903,8 +908,7 @@ def cmd_run(args):
             if named:
                 say_no_database(args.db)
             else:
-                print("Corpus is empty. Run '%s' first." % own_command(args.db, "init"),
-                      file=sys.stderr)
+                say_empty(args.db)
             return 1
         code = cmd_init(args)
         if code:
@@ -1124,7 +1128,7 @@ def cmd_stats(args):
     q = lambda sql: conn.execute(sql).fetchone()[0]
     total = q("SELECT COUNT(*) FROM domains")
     if not total:
-        print("Corpus is empty. Run 'init' first.")
+        say_empty(args.db)
         return 1
     used = q("SELECT COUNT(*) FROM domains WHERE used_at IS NOT NULL AND retired = 0")
     dead = q("SELECT COUNT(*) FROM domains WHERE retired = 1")
