@@ -6,6 +6,7 @@ and the result it returns.
 Run: python3 -m unittest discover -s tests
 """
 
+import socket
 import struct
 import time
 import unittest
@@ -22,8 +23,8 @@ class AnswerCase(ScriptCase):
 
     def ask(self, answer, name=NAME, timeout=5.0):
         """What dns_query returns when the resolver sends ANSWER(query)."""
-        server = self.resolver(lambda packet, number: answer(packet))
-        self.program = self.load(server.port)
+        self.server = self.resolver(lambda packet, number: answer(packet))
+        self.program = self.load(self.server.port)
         return self.program.dns_query(
             name, self.program.find_resolver("127.0.0.1"), timeout)
 
@@ -244,6 +245,35 @@ class BrokenAnswers(AnswerCase):
         self.assertGreater(self.ask(many_records)["answers"], 4000)
         self.assertMalformed(lambda packet: reply_to(packet, claimed=2).ljust(
             most, b"\xc3"))
+
+
+class SenderOfTheReply(AnswerCase):
+
+    def test_reply_from_another_port_is_not_taken(self):
+        """Right in every other way, so only its sender gives it away."""
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
+            other.bind(("127.0.0.1", 0))
+
+            def through_the_other(packet):
+                other.sendto(reply_to(packet, records=[address_record("192.0.2.91")]),
+                             self.server.client)
+                return self.after
+            self.after = None
+            self.ask_ignored(through_the_other)
+            self.after = b"not an answer"
+            self.ask_ignored(through_the_other)
+
+    def test_port_where_nothing_listens(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as closed:
+            closed.bind(("127.0.0.1", 0))
+            port = closed.getsockname()[1]
+        program = self.load(port)
+        result = program.query_with_retry(
+            NAME, program.find_resolver("127.0.0.1"), 30.0, 3)
+        self.assertEqual((result["status"], result["rcode"], result["attempts"]),
+                         ("NO SERVER", None, 1))
+        self.assertEqual(result["problem"], "nothing is answering DNS at '127.0.0.1'")
+        self.assertLess(result["ms"], 10000)
 
 
 if __name__ == "__main__":

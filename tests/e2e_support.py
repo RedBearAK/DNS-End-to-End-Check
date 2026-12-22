@@ -100,6 +100,7 @@ class StandInResolver:
                 packet, client = self.sock.recvfrom(4096)
             except socket.timeout:
                 continue
+            self.client = client
             try:
                 self.asked.append(question_name(packet))
                 out = self.answer(packet, len(self.asked))

@@ -308,11 +308,15 @@ def dns_query(name, server, timeout=5.0, qtype=1, note=None):
     packet = header + question
     note = note or WaitNote(name, server, timeout)
 
-    sock = None
+    sock, sent = None, False
     started = time.monotonic()
     try:
         sock = socket.socket(server.family, socket.SOCK_DGRAM)
-        sock.sendto(packet, server.address)
+        # Connected, so that only replies from this address and port arrive, and
+        # the system can say that nothing listens there.
+        sock.connect(server.address)
+        sock.send(packet)
+        sent = True
         while True:
             # The timeout covers the whole wait, not each stray datagram.
             left = started + timeout - time.monotonic()
@@ -322,7 +326,7 @@ def dns_query(name, server, timeout=5.0, qtype=1, note=None):
                 note.say(time.monotonic() - started)
             sock.settimeout(max(0.001, min(left, note.due - time.monotonic())))
             try:
-                data, _ = sock.recvfrom(65535)
+                data = sock.recv(65535)
             except socket.timeout:
                 continue
             if is_reply_to(data, packet):
@@ -330,9 +334,14 @@ def dns_query(name, server, timeout=5.0, qtype=1, note=None):
         elapsed = (time.monotonic() - started) * 1000.0
     except socket.timeout:
         return outcome("TIMEOUT", (time.monotonic() - started) * 1000.0)
+    except ConnectionRefusedError:
+        return outcome("NO SERVER", (time.monotonic() - started) * 1000.0,
+                       problem="nothing is answering DNS at '%s'" % server.text)
     except OSError as exc:
-        return outcome("NOT SENT", (time.monotonic() - started) * 1000.0,
-                       problem="could not be sent (%s)" % exc)
+        return outcome("CUT OFF" if sent else "NOT SENT",
+                       (time.monotonic() - started) * 1000.0,
+                       problem="%s (%s)" % ("the wait was cut off" if sent
+                                            else "could not be sent", exc))
     finally:
         if sock:
             sock.close()
@@ -662,6 +671,8 @@ def cmd_run(args):
 # What a line says when a question got no answer for a reason of its own.
 PROBLEM_LABELS = {
     "NOT SENT": "could not be sent",
+    "NO SERVER": "nothing answers DNS there",
+    "CUT OFF": "the wait was cut off",
 }
 
 
