@@ -567,6 +567,66 @@ class FoldersForTheDatabase(CorpusCase):
             "its folder does not exist", "--db", self.path("absent/x.db"))
 
 
+class FilesThatAreNotOurs(CorpusCase):
+
+    def foreign(self, *statements):
+        path = self.path("foreign.db")
+        if os.path.exists(path):
+            os.remove(path)
+        with closing(sqlite3.connect(path)) as connection:
+            for statement in statements:
+                connection.execute(statement)
+            connection.commit()
+        with open(path, "rb") as handle:
+            return path, handle.read()
+
+    def assertLeftAlone(self, path, content, commands):
+        for command in commands:
+            with self.subTest(command=command):
+                done = self.command(*command, "--db", path)
+                self.assertNoTraceback(done)
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("Cannot use the database '%s': it is not a database of "
+                              "dns-e2e-check" % path, done.stderr)
+                self.assertNotIn("Downloading", done.stderr)
+                with open(path, "rb") as handle:
+                    self.assertEqual(handle.read(), content)
+        self.assertEqual([name for name in os.listdir(self.folder)
+                          if name.startswith("foreign.db-")], [])
+
+    def test_database_of_another_program(self):
+        write_list(self.list_file, ["250001,one.example"])
+        everything = (["stats"], ["reset"], ["run"], ["init"], ["init", "--force"])
+        self.assertLeftAlone(*self.foreign(
+            "CREATE TABLE recipes (title TEXT)", "INSERT INTO recipes VALUES ('soup')"),
+            everything)
+        self.assertLeftAlone(*self.foreign(
+            "CREATE TABLE domains (host TEXT, owner TEXT)", "CREATE TABLE runs (miles)",
+            "CREATE TABLE meta (key, value)"), everything)
+        self.assertLeftAlone(*self.foreign("CREATE VIEW today AS SELECT 1"), everything)
+
+    def test_empty_file(self):
+        """Only init may turn it into a database of this program."""
+        write_list(self.list_file, ["250001,one.example", "250002,two.example"])
+        path = self.write("foreign.db", "")
+        self.assertLeftAlone(path, b"", (["stats"], ["reset"], ["run"]))
+        done = self.command("init", "--db", path)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("total domains : 2", self.command("stats", "--db", path).stdout)
+
+    def test_values_that_name_no_file(self):
+        write_list(self.list_file, ["250001,one.example"])
+        for value in ("", ":memory:", ":other"):
+            for command in ("init", "run", "stats"):
+                with self.subTest(value=value, command=command):
+                    done = self.command(command, "--db=" + value)
+                    self.assertEqual(done.returncode, 2)
+                    self.assertIn("argument --db: '%s' is not the path of a file"
+                                  % value, done.stderr)
+        self.assertEqual(sorted(os.listdir(self.folder)), ["dns-e2e-check", "list.zip"])
+        self.assertEqual(self.command("init", "--db", "./:odd").returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
 

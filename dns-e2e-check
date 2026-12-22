@@ -455,6 +455,7 @@ def random_label(n=32):
 # ---------------------------------------------------------------- database
 
 SCHEMA = """
+BEGIN;
 CREATE TABLE IF NOT EXISTS domains (
     id       INTEGER PRIMARY KEY,
     name     TEXT NOT NULL UNIQUE,
@@ -479,7 +480,15 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT
 );
+COMMIT;
 """
+
+# What a file must have to be taken for a database of this program.
+COLUMNS = {
+    "domains": {"id", "name", "rank", "used_at", "retired", "last_rcode"},
+    "runs": {"id", "started_at", "resolver", "passed", "failed", "retired", "notes"},
+    "meta": {"key", "value"},
+}
 
 
 def make_folder(path):
@@ -525,9 +534,26 @@ def open_db(path):
     return conn
 
 
-def open_existing(path):
-    """Open the database at PATH, or return None when there is none."""
-    return open_db(path) if os.path.exists(path) else None
+def open_existing(path, empty_is_none=False):
+    """Open the database at PATH, or return None when there is none.
+
+    Adds nothing to the file. An SQLite file that is not a database of this
+    program is an error; with EMPTY_IS_NONE one without any content is not.
+    """
+    if not os.path.exists(path):
+        return None
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    ours = all(columns <= {row["name"] for row in
+                           conn.execute("PRAGMA table_info(%s)" % table)}
+               for table, columns in COLUMNS.items())
+    if ours:
+        return conn
+    empty = not conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+    conn.close()
+    if empty and empty_is_none:
+        return None
+    raise sqlite3.DatabaseError("it is not a database of dns-e2e-check")
 
 
 def count_names(conn):
@@ -614,7 +640,7 @@ def read_list(blob):
 
 
 def cmd_init(args):
-    conn = open_existing(args.db)
+    conn = open_existing(args.db, empty_is_none=True)
     existing = count_names(conn)
     if existing and not args.force:
         print("Corpus already holds %d domains. Use --force to rebuild." % existing)
@@ -962,6 +988,13 @@ def whole_number(most):
     return read
 
 
+def file_path(text):
+    """The --db option. SQLite reads an empty name and ':memory:' as no file."""
+    if not text or text.startswith(":"):
+        raise argparse.ArgumentTypeError("'%s' is not the path of a file" % text)
+    return text
+
+
 def seconds(text):
     """An option's time: from a tenth of a second to an hour."""
     if re.match(r"([0-9]{1,9}(\.[0-9]{0,9})?|\.[0-9]{1,9})\Z", text) \
@@ -978,7 +1011,7 @@ def main():
     ap.add_argument("--version", action="version", version="dns-e2e-check " + VERSION)
     ap.add_argument("command", nargs="?", default="run",
                     choices=["init", "run", "stats", "reset"])
-    ap.add_argument("--db", help="database file (default: '%s')"
+    ap.add_argument("--db", type=file_path, help="database file (default: '%s')"
                     % DEFAULT_DB.replace("%", "%%"))
     ap.add_argument("--resolver", default=None,
                     help="resolver to test (default: first nameserver in %s, "
