@@ -85,6 +85,25 @@ class Runs(RunCase):
         self.assertRegex(self.server.asked[1], r"^[a-z0-9]{32}\.com$")
         self.assertEqual(sorted(self.server.asked[2:]), sorted(SITES))
 
+    def test_name_that_is_only_an_alias(self):
+        silent_once = set()
+
+        def answer(packet, number):
+            name = question_name(packet)
+            if name == "last-one.co.example" and name not in silent_once:
+                silent_once.add(name)
+                return None
+            if name in ("aliased.example.org", "last-one.co.example"):
+                return reply_to(packet, records=[alias_record("gone.example")])
+            return healthy(packet)
+        done = self.run_against(answer, "--timeout", "0.5")
+        self.assertEqual(self.line(done, "aliased"), "aliased.example.org NOERROR "
+                         "N ms NODATA (alias only, no address)")
+        self.assertEqual(self.line(done, "last-one"), "last-one.co.example NOERROR "
+                         "N ms NODATA (alias only, no address) (x2)")
+        self.assertEqual(self.line(done, "passed"),
+                         "passed 7 failed 0 retired 0 slow 1")
+
     def test_resolver_that_never_answers(self):
         done = self.run_against(lambda packet, number: None,
                                 "--timeout", "0.2", "--count", "3")

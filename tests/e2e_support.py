@@ -60,6 +60,11 @@ def alias_record(target, owner=b"\xc0\x0c"):
     return owner + struct.pack(">HHIH", 5, 1, 300, len(data)) + data
 
 
+def typed_record(number, data, owner=b"\xc0\x0c", of_class=1):
+    """A record of any type, with DATA as it goes over the wire."""
+    return owner + struct.pack(">HHIH", number, of_class, 300, len(data)) + data
+
+
 def reply_to(packet, rcode=NOERROR, records=(), flags=0x8180, txid=None,
              question=None, claimed=None):
     """A reply to PACKET. FLAGS default to response, RD and RA."""

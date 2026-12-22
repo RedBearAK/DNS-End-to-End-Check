@@ -12,7 +12,8 @@ import time
 import unittest
 
 from e2e_support import (NOERROR, NXDOMAIN, REFUSED, SERVFAIL, ScriptCase,
-                         address_record, alias_record, reply_to, wire_name)
+                         address_record, alias_record, reply_to,
+                         typed_record, wire_name)
 
 NAME = "shop.weather-station.example"
 AUTHENTICATED = 0x81A0      # response, RD, RA and AD
@@ -67,13 +68,13 @@ class Query(AnswerCase):
 
 class ValidAnswers(AnswerCase):
 
-    def test_records_are_counted(self):
+    def test_addresses_are_counted(self):
         result = self.ask(lambda packet: reply_to(packet, NOERROR, [
             alias_record("edge.cdn.example"),
             address_record("192.0.2.7", wire_name("edge.cdn.example")),
             address_record("198.51.100.20", wire_name("edge.cdn.example"))]))
         self.assertEqual((result["status"], result["rcode"], result["answers"]),
-                         ("NOERROR", 0, 3))
+                         ("NOERROR", 0, 2))
         self.assertGreaterEqual(result["ms"], 0)
 
     def test_name_without_an_address(self):
@@ -228,7 +229,7 @@ class BrokenAnswers(AnswerCase):
             first = alias_record("cdn.example", b"\x03www\xc0\x0c")
             second = struct.pack(">H", 0xC000 | len(packet))
             return reply_to(packet, records=[first, address_record("192.0.2.45", second)])
-        self.assertEqual(self.ask(chained)["answers"], 2)
+        self.assertEqual(self.ask(chained)["answers"], 1)
 
     def test_largest_datagram(self):
         most = 65507        # what fits into one UDP datagram over IPv4
@@ -274,6 +275,49 @@ class SenderOfTheReply(AnswerCase):
                          ("NO SERVER", None, 1))
         self.assertEqual(result["problem"], "nothing is answering DNS at '127.0.0.1'")
         self.assertLess(result["ms"], 10000)
+
+
+class RecordsThatAreAddresses(AnswerCase):
+
+    CASES = (
+        ("alias and address", 1, "", [
+            alias_record("edge.cdn.example"),
+            address_record("192.0.2.7", wire_name("edge.cdn.example"))]),
+        ("alias only", 0, "alias only", [alias_record("gone.cdn.example")]),
+        ("two aliases only", 0, "alias only", [
+            alias_record("gone.cdn.example"),
+            alias_record("nowhere.example", wire_name("gone.cdn.example"))]),
+        ("chain of three", 1, "", [
+            alias_record("first.example"),
+            alias_record("second.example", wire_name("first.example")),
+            alias_record("third.example", wire_name("second.example")),
+            address_record("203.0.113.3", wire_name("third.example"))]),
+        ("text only", 0, "other records only", [typed_record(16, b"\x05hello")]),
+        ("alias and text", 0, "other records only", [
+            alias_record("edge.example"), typed_record(16, b"\x02ok")]),
+        ("addresses among others, out of order", 2, "", [
+            typed_record(16, b"\x03abc"), address_record("198.51.100.8"),
+            typed_record(46, b"\x00" * 24), alias_record("later.example"),
+            address_record("198.51.100.9", wire_name("later.example")),
+            typed_record(28, b"\x20" * 16)]),
+        ("address of another class", 0, "other records only", [
+            typed_record(1, b"\xc0\x00\x02\x01", of_class=3)]),
+        ("nothing", 0, "", []))
+
+    def test_only_addresses_are_counted(self):
+        for label, count, instead, records in self.CASES:
+            with self.subTest(label=label):
+                result = self.ask(lambda packet, records=records: reply_to(
+                    packet, records=records))
+                self.assertEqual(
+                    (result["status"], result["answers"], result["instead"]),
+                    ("NOERROR", count, instead))
+
+    def test_address_of_a_wrong_length_is_malformed(self):
+        for data in (b"", b"\xc0\x00\x02", b"\xc0\x00\x02\x01\x07"):
+            with self.subTest(size=len(data)):
+                self.assertEqual(self.ask(lambda packet, data=data: reply_to(
+                    packet, records=[typed_record(1, data)]))["status"], "MALFORMED")
 
 
 if __name__ == "__main__":
