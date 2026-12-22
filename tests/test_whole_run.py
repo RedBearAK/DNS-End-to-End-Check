@@ -665,6 +665,16 @@ class WordsAboutTries(RunCase):
                               % (self.server.asked[2], words), done.stdout.splitlines())
 
 
+class WhatTheHelpSays(RunCase):
+
+    def test_help_promises_no_conclusion(self):
+        """The tool shows results; what they mean is left to the reader."""
+        shown = self.command("--help").stdout
+        self.assertIn("Shows how a DNS resolver answers", " ".join(shown.split()))
+        for word in ("verif", "prove", "diagnos", "never-before"):
+            self.assertNotIn(word, shown.lower())
+
+
 if __name__ == "__main__":
     unittest.main()
 

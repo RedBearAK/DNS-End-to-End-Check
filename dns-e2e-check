@@ -11,10 +11,15 @@
 # Public License for more details: <https://www.gnu.org/licenses/>.
 
 """
-dns-e2e-check — end-to-end DNS verification using never-before-queried domains.
+dns-e2e-check - how a DNS resolver answers for names it has probably not cached.
 
-Verifies that a LAN resolver genuinely resolves names through the full chain
-(resolver -> upstream -> authoritative) rather than answering from cache.
+Asks a resolver for several real domains that have probably not been looked up
+lately, and shows what came back for each. That gives a sense of how well the
+whole chain (resolver -> upstream -> authoritative) is working, which a lookup
+answered from a cache does not. It draws no conclusion: it shows the results,
+and it takes care of choosing the names and of not using one again early.
+Several are asked in each run because any one of them might happen to be in a
+cache somewhere along the chain.
 
 Design notes
 ------------
@@ -23,13 +28,13 @@ Design notes
   on the LAN; staying out of the bottom half avoids dead/expired names.
 
 * Cache window: a resolver cannot hold a record longer than its cache-max-ttl
-  (86400s / 24h is a typical default). So a domain untouched for ~24h is
-  cold. With 250k domains at 5/run, reuse is effectively never.
+  (86400s / 24h is a typical default). So a domain untouched for ~24h should
+  be cold. With 250k domains at 5/run, reuse is effectively never.
 
 * Controls, run every time:
     <random>.invalid  - RFC 6761 reserved, never delegated. A resolver should
                         answer NXDOMAIN locally WITHOUT querying upstream, so
-                        this proves the resolver is alive and responding.
+                        an answer shows that the resolver is responding.
     <random>.com      - a random 32-char label under .com. Traverses the whole
                         chain and legitimately returns NXDOMAIN. .com uses
                         NSEC3 opt-out, which limits aggressive-NSEC synthesis,
@@ -41,15 +46,15 @@ Design notes
 
 * No control resolver is used. Where a router redirects port 53, querying an
   external resolver directly is transparently answered by the local one
-  anyway, so it would prove nothing. The rcode alone
-  distinguishes the cases:
-      NOERROR + answers -> working
-      NXDOMAIN          -> chain worked; that domain is dead. Retire it, but
-                           only when another name of the run resolved: from a
-                           resolver that finds no name at all it proves
-                           nothing, and the run is a failure.
-      SERVFAIL/timeout  -> resolver problem. So is MALFORMED, an answer
-                           whose records cannot be read.
+  anyway, so it would show nothing about that one. The rcode is what a run
+  goes by:
+      NOERROR + answers -> the name resolved.
+      NXDOMAIN          -> said not to exist. Retire it, but only when another
+                           name of the run resolved: from a resolver that
+                           finds no name at all it says little, and the run
+                           counts as a failure.
+      SERVFAIL/timeout  -> no usable answer; counts as a failure. So does
+                           MALFORMED, an answer whose records cannot be read.
       TRUNCATED         -> the answer was too big for one UDP packet. Neither
                            passed nor failed; there is no second try over TCP.
 
@@ -396,7 +401,7 @@ def query_with_retry(name, server, timeout, retries=1):
 
     A timeout means the *client* gave up, not that resolution failed. The
     resolver usually completes the recursion anyway and caches the answer, so
-    a retry typically returns almost instantly. That timing is the diagnostic:
+    a retry typically returns almost instantly. That timing is telling:
 
         retry fast (< ~150 ms)  -> the first attempt DID complete server-side;
                                    the query was merely slower than our patience
@@ -906,7 +911,8 @@ def seconds(text):
 
 def main():
     ap = argparse.ArgumentParser(
-        description="End-to-end DNS verification using never-before-queried domains.")
+        description="Shows how a DNS resolver answers for real domain names it has "
+                    "probably not cached.")
     ap.add_argument("--version", action="version", version="dns-e2e-check " + VERSION)
     ap.add_argument("command", nargs="?", default="run",
                     choices=["init", "run", "stats", "reset"])
