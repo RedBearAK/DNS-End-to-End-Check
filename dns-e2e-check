@@ -97,7 +97,7 @@ from http.client import HTTPException
 from io import BytesIO
 from urllib.request import Request, urlopen
 
-VERSION = "20261221.3"
+VERSION = "20261221.4"
 
 TRANCO_URL = "https://tranco-list.eu/top-1m.csv.zip"
 RESOLV_CONF = "/etc/resolv.conf"
@@ -289,6 +289,13 @@ class WaitNote:
         self.due = time.monotonic() + NOTE_EVERY
 
 
+def outcome(status, ms, rcode=None, answers=0, ad=False, problem=None):
+    """The result of a query. PROBLEM is set when it did not get an answer for a
+    reason of its own, in words for the list of failures."""
+    return {"status": status, "ms": ms, "rcode": rcode, "answers": answers,
+            "ad": ad, "problem": problem}
+
+
 def dns_query(name, server, timeout=5.0, qtype=1, note=None):
     """Send a single A query over UDP to the Resolver SERVER. Returns a dict.
 
@@ -322,11 +329,10 @@ def dns_query(name, server, timeout=5.0, qtype=1, note=None):
                 break
         elapsed = (time.monotonic() - started) * 1000.0
     except socket.timeout:
-        return {"status": "TIMEOUT", "rcode": None, "answers": 0,
-                "ad": False, "ms": (time.monotonic() - started) * 1000.0}
+        return outcome("TIMEOUT", (time.monotonic() - started) * 1000.0)
     except OSError as exc:
-        return {"status": "ERROR:%s" % exc, "rcode": None, "answers": 0,
-                "ad": False, "ms": (time.monotonic() - started) * 1000.0}
+        return outcome("NOT SENT", (time.monotonic() - started) * 1000.0,
+                       problem="could not be sent (%s)" % exc)
     finally:
         if sock:
             sock.close()
@@ -335,19 +341,12 @@ def dns_query(name, server, timeout=5.0, qtype=1, note=None):
     rcode = rflags & 0x000F
     if rflags & 0x0200 and rcode in (0, 3):
         # TC flag: the answer did not fit, so what is missing is not known.
-        return {"status": "TRUNCATED", "rcode": None, "answers": 0,
-                "ad": False, "ms": elapsed}
+        return outcome("TRUNCATED", elapsed)
     if ancount and not rflags & 0x0200 and not answers_readable(
             data, len(packet), ancount):
-        return {"status": "MALFORMED", "rcode": None, "answers": 0,
-                "ad": False, "ms": elapsed}
-    return {
-        "status": RCODES.get(rcode, "RCODE%d" % rcode),
-        "rcode": rcode,
-        "answers": ancount,
-        "ad": bool(rflags & 0x0020),
-        "ms": elapsed,
-    }
+        return outcome("MALFORMED", elapsed)
+    return outcome(RCODES.get(rcode, "RCODE%d" % rcode), elapsed, rcode, ancount,
+                   bool(rflags & 0x0020))
 
 
 def system_resolvers(path=RESOLV_CONF):
@@ -660,6 +659,17 @@ def cmd_run(args):
         return 130
 
 
+# What a line says when a question got no answer for a reason of its own.
+PROBLEM_LABELS = {
+    "NOT SENT": "could not be sent",
+}
+
+
+def control_note(which, result):
+    return "%s control%s" % (which, ": " + result["problem"] if result["problem"]
+                             else " returned " + result["status"])
+
+
 def test_run(args, conn, asked):
     """One test run. The ids of the names asked are added to ASKED as it goes."""
     if args.count and not conn.execute(
@@ -704,7 +714,7 @@ def test_run(args, conn, asked):
     print("[control] resolver alive   %-9s %7.1f ms  %s"
           % (r["status"], r["ms"], "OK" if ok else "UNEXPECTED"))
     if not ok:
-        notes.append("liveness control returned %s" % r["status"])
+        notes.append(control_note("liveness", r))
         failed += 1
     else:
         passed += 1
@@ -717,7 +727,7 @@ def test_run(args, conn, asked):
           % (r["status"], r["ms"], "OK" if ok else "UNEXPECTED",
              "  [AD]" if r["ad"] else ""))
     if not ok:
-        notes.append("chain control returned %s" % r["status"])
+        notes.append(control_note("chain", r))
         failed += 1
     else:
         passed += 1
@@ -733,6 +743,7 @@ def test_run(args, conn, asked):
         conn.commit()
         rows = pick_domains(conn, args.count)
     slow = resolved = truncated = 0
+    unexplained = False
     failed_controls = failed
     dead = []
     books = []
@@ -744,11 +755,15 @@ def test_run(args, conn, asked):
 
         if r["status"] == "TIMEOUT":
             # Timed out on every attempt — genuinely unreachable.
-            verdict, failed = "NO ANSWER", failed + 1
+            verdict, failed, unexplained = "NO ANSWER", failed + 1, True
             notes.append("'%s' -> no answer after %d attempt%s (%gs%s)"
                          % (row["name"], r["attempts"],
                             *(("", args.timeout, "") if r["attempts"] == 1
                               else ("s", args.timeout, " each"))))
+            mark_used = False
+        elif r["problem"]:
+            verdict, failed = PROBLEM_LABELS[r["status"]], failed + 1
+            notes.append("'%s' -> %s" % (row["name"], r["problem"]))
             mark_used = False
         elif r["status"] == "TRUNCATED":
             verdict, truncated = "truncated, not judged", truncated + 1
@@ -769,7 +784,7 @@ def test_run(args, conn, asked):
         elif r["rcode"] == 0:
             verdict, resolved = "NODATA (no A record)", resolved + 1
         else:
-            verdict, failed = "ERROR ANSWER", failed + 1
+            verdict, failed, unexplained = "ERROR ANSWER", failed + 1, True
             notes.append("'%s' -> %s" % (row["name"], r["status"]))
             mark_used = False
 
@@ -828,7 +843,7 @@ def test_run(args, conn, asked):
     if dead and not resolved and not all_dead:
         print("\nNot retired: %d names the resolver says do not exist, because no other\n"
               "name resolved in this run." % len(dead))
-    if failed_names:
+    if unexplained:
         print("\nBefore assuming the resolver is broken, check whether every\n"
               "successful query in this run was also slow. If so, raise --timeout\n"
               "rather than chasing a fault: these domains may simply have distant\n"

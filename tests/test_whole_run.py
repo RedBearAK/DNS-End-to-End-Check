@@ -675,6 +675,30 @@ class WhatTheHelpSays(RunCase):
             self.assertNotIn(word, shown.lower())
 
 
+class QuestionsThatCannotBeSent(RunCase):
+
+    def test_plain_result_and_the_reason_in_the_list(self):
+        """The system refuses to send to the broadcast address by itself."""
+        done = self.command("run", "--resolver", "255.255.255.255", "--count", "2")
+        self.assertNoTraceback(done)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        above, _, below = done.stdout.partition("FAILURES:")
+        self.assertNotIn("Errno", above)
+        rows = [line for line in above.splitlines() if " ms  " in line]
+        self.assertEqual(len(rows), 4, above)
+        self.assertEqual({row.index("NOT SENT") for row in rows[:2]}, {27})
+        self.assertEqual({row.index("NOT SENT") for row in rows[2:]}, {41})
+        self.assertEqual({row.index(" ms  ") for row in rows[:2]}, {44})
+        self.assertEqual({row.index(" ms  ") for row in rows[2:]}, {58})
+        for row in rows[2:]:
+            self.assertTrue(row.endswith(" ms  could not be sent"), row)
+        self.assertRegex(below, r"- liveness control: could not be sent \(\[Errno \d+\] ")
+        self.assertRegex(below, r"- chain control: could not be sent \(\[Errno \d+\] ")
+        self.assertRegex(below, r"- '[a-z.-]+' -> could not be sent \(\[Errno \d+\] ")
+        self.assertNotIn("raise --timeout", below)
+        self.assertIn("available   : 5", self.command("stats").stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
 
