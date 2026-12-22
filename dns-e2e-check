@@ -582,6 +582,11 @@ def shortened(text, width):
     return text if len(text) <= width else text[:width - 3] + "..."
 
 
+def counted(number, noun):
+    """NUMBER and NOUN, which takes an s in the plural: '1 run', '2 runs'."""
+    return "%d %s%s" % (number, noun, "" if number == 1 else "s")
+
+
 def mebibytes(size):
     return "%.1f MiB" % (size / 1048576.0)
 
@@ -685,7 +690,8 @@ def cmd_init(args):
     conn = open_existing(args.db, empty_is_none=True)
     existing = count_names(conn)
     if existing and not args.force:
-        print("Corpus already holds %d domains. Use --force to rebuild." % existing)
+        print("Corpus already holds %s. Use --force to rebuild."
+              % counted(existing, "domain"))
         return 1
 
     check_folder(args.db)
@@ -703,7 +709,7 @@ def cmd_init(args):
     if not rows:
         print("The list from '%s' holds no usable names (ranks %d-%d). %s"
               % (TRANCO_URL, SLICE_START, SLICE_END,
-                 "The corpus of %d domains is kept." % existing if existing
+                 "The corpus of %s is kept." % counted(existing, "domain") if existing
                  else "No corpus was built."), file=sys.stderr)
         return 1
 
@@ -719,10 +725,10 @@ def cmd_init(args):
                  (list_date,))
     built = conn.execute("SELECT COUNT(*) FROM domains").fetchone()[0]
     conn.commit()
-    print("Corpus built: %d domains (Tranco ranks %d-%d)."
-          % (built, SLICE_START, SLICE_END))
+    print("Corpus built: %s (Tranco ranks %d-%d)."
+          % (counted(built, "domain"), SLICE_START, SLICE_END))
     if skipped:
-        print("Skipped %d rows without a usable rank and name." % skipped)
+        print("Skipped %s without a usable rank and name." % counted(skipped, "row"))
     return 0
 
 
@@ -870,9 +876,9 @@ def test_run(args, conn):
     ends early has recorded every name with a line."""
     if args.count and not conn.execute(
             "SELECT 1 FROM domains WHERE retired = 0 LIMIT 1").fetchone():
-        print("No names left to ask for: all %d are retired. "
+        print("No names left to ask for: %s in the corpus, all retired. "
               "Run '%s init --force' to build a new corpus."
-              % (count_names(conn), sys.argv[0]), file=sys.stderr)
+              % (counted(count_names(conn), "name"), sys.argv[0]), file=sys.stderr)
         return 1
 
     resolver, source = args.resolver, "--resolver"
@@ -948,10 +954,9 @@ def test_run(args, conn):
         if r["status"] == "TIMEOUT":
             # Timed out on every attempt — genuinely unreachable.
             verdict, failed, unexplained = "NO ANSWER", failed + 1, True
-            notes.append("'%s' -> no answer after %d attempt%s (%gs%s)"
-                         % (row["name"], r["attempts"],
-                            *(("", args.timeout, "") if r["attempts"] == 1
-                              else ("s", args.timeout, " each"))))
+            notes.append("'%s' -> no answer after %s (%gs%s)"
+                         % (row["name"], counted(r["attempts"], "attempt"),
+                            args.timeout, "" if r["attempts"] == 1 else " each"))
             mark_used = False
         elif r["problem"]:
             verdict, failed = PROBLEM_LABELS[r["status"]], failed + 1
@@ -1004,8 +1009,8 @@ def test_run(args, conn):
                      "everything; no name was retired" % (len(dead), len(rows)))
     elif rows and not resolved and not failed_names:
         failed += 1
-        notes.append("none of the %d real names asked could be shown to resolve"
-                     % len(rows))
+        notes.append("%s asked, and none could be shown to resolve"
+                     % counted(len(rows), "real name"))
 
     print("=" * 68, flush=True)
     with signals_held():        # the run is counted and says so, or neither
@@ -1032,8 +1037,8 @@ def test_run(args, conn):
         for n in notes:
             print("  - %s" % n)
     if dead and not all_dead:
-        print("\nNot retired: %d names the resolver says do not exist, because no other\n"
-              "name resolved in this run." % len(dead))
+        print("\nNot retired: %s said not to exist, because no other name\n"
+              "resolved in this run." % counted(len(dead), "name"))
     if unexplained and timed_out:
         print("\nBefore assuming the resolver is broken, check whether every\n"
               "successful query in this run was also slow. If so, raise --timeout\n"
@@ -1068,8 +1073,9 @@ def cmd_stats(args):
     print("  retired     : %d  (%.2f%% dead)" % (dead, 100.0 * dead / total))
     print("test runs     : %d" % runs)
     if avail and args.count:
-        print("\nAt %d domains/run that is %d more runs before recycling."
-              % (args.count, avail // args.count))
+        print("\nAt %s/run that is %s before recycling."
+              % (counted(args.count, "domain"),
+                 counted(avail // args.count, "more run")))
     last = conn.execute(
         "SELECT started_at, passed, failed, retired FROM runs "
         "ORDER BY id DESC LIMIT 5").fetchall()
@@ -1088,7 +1094,7 @@ def cmd_reset(args):
         return 1
     n = conn.execute("UPDATE domains SET used_at = NULL WHERE retired = 0").rowcount
     conn.commit()
-    print("Marked %d domains unused (retired entries left alone)." % n)
+    print("Marked %s unused (retired entries left alone)." % counted(n, "domain"))
     return 0
 
 

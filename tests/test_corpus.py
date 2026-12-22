@@ -757,6 +757,47 @@ class FillingUpFromUsedNames(DrawingCase):
         self.assertNotIn("Corpus exhausted", done.stderr)
 
 
+class OneOfAKind(DrawingCase):
+    """A count of one is followed by a noun without an s."""
+
+    def test_one_and_more(self):
+        for size, names, rows, runs in ((1, "1 domain", "1 row", "1 more run"),
+                                        (3, "3 domains", "2 rows", "3 more runs")):
+            with self.subTest(size=size):
+                built = self.command_with_list(size)
+                self.assertIn("Corpus built: %s (" % names, built.stdout)
+                self.assertIn("Skipped %s without" % rows, built.stdout)
+                self.assertIn("Corpus already holds %s. " % names,
+                              self.command("init").stdout)
+                self.assertIn("At 1 domain/run that is %s before" % runs,
+                              self.command("stats", "--count", "1").stdout)
+                self.assertIn("Marked %s unused" % names, self.command("reset").stdout)
+                write_list(self.list_file, ["3,popular.example"])
+                self.assertIn("The corpus of %s is kept." % names,
+                              self.command("init", "--force").stderr)
+
+    def command_with_list(self, size):
+        write_list(self.list_file, ["%d,%s" % (rank, list_name(rank)) for rank in
+                                    range(250001, 250001 + size)] + ["odd"] * (size // 2 + 1))
+        done = self.command("init", "--force")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done
+
+    def test_words_of_a_run(self):
+        def cut_short(packet, number):
+            return reply_to(packet, NXDOMAIN, flags=0x8180) if number < 3 else (
+                reply_to(packet, flags=0x8380))
+        self.few_names(4)
+        for count, words in ((1, "1 real name asked"), (3, "3 real names asked")):
+            done, names = self.run_once(self.resolver(cut_short), count)
+            self.assertIn("  - %s, and none could be shown to resolve" % words,
+                          done.stdout.splitlines())
+        self.query("UPDATE domains SET retired = 1")
+        self.assertIn("4 names in the corpus, all retired.", self.command("run").stderr)
+        self.query("DELETE FROM domains WHERE rank > 250001")
+        self.assertIn("1 name in the corpus, all retired.", self.command("run").stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
 

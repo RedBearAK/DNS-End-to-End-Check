@@ -325,7 +325,7 @@ class TruncatedAnswers(RunCase):
         self.assertEqual(done.returncode, 1)
         self.assertEqual(self.line(done, "passed"),
                          "passed 2 failed 1 retired 0 truncated 5")
-        self.assertIn("  - none of the 5 real names asked could be shown to resolve",
+        self.assertIn("  - 5 real names asked, and none could be shown to resolve",
                       done.stdout.splitlines())
 
     def test_dead_names_beside_truncated_ones_stay(self):
@@ -779,7 +779,7 @@ class NumbersInOptions(RunCase):
 
     def test_stats_for_a_count_of_zero(self):
         self.assertNotIn("before recycling", self.command("stats", "--count", "0").stdout)
-        self.assertIn("At 3 domains/run that is 1 more runs before recycling.",
+        self.assertIn("At 3 domains/run that is 1 more run before recycling.",
                       self.command("stats", "--count", "3").stdout)
 
 
