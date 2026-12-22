@@ -766,19 +766,17 @@ class NamesUsedWhateverHappens(RunCase):
     def test_reader_of_the_output_goes_away(self):
         """A real pipe; each line is written at once, as on a terminal."""
         self.variables["PYTHONUNBUFFERED"] = "1"
-        go_on = threading.Event()
+        reached, go_on = threading.Event(), threading.Event()
 
         def answer(packet, number):
             if number == 5:
+                reached.set()       # so four lines are written, to their ends
                 go_on.wait(timeout=20)
             return healthy(packet)
         server = self.resolver(answer)
         with self.started("run", "--resolver", "127.0.0.1", "--timeout", "30",
                           port=server.port) as process:
-            seen = b""
-            while seen.count(b" ms ") < 4:
-                self.assertTrue(select.select([process.stdout], [], [], 20)[0], seen)
-                seen += process.stdout.read(4096)
+            self.assertTrue(reached.wait(timeout=20))
             process.stdout.close()
             go_on.set()
             err = process.stderr.read()

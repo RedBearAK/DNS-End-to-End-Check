@@ -270,11 +270,11 @@ class SenderOfTheReply(AnswerCase):
             port = closed.getsockname()[1]
         program = self.load(port)
         result = program.query_with_retry(
-            NAME, program.find_resolver("127.0.0.1"), 30.0, 3)
+            NAME, program.find_resolver("127.0.0.1"), 4.0, 3)
         self.assertEqual((result["status"], result["rcode"], result["attempts"]),
                          ("NO SERVER", None, 1))
         self.assertEqual(result["problem"], "nothing is answering DNS at '127.0.0.1'")
-        self.assertLess(result["ms"], 10000)
+        self.assertLess(result["ms"], 2000)
 
 
 class RecordsThatAreAddresses(AnswerCase):

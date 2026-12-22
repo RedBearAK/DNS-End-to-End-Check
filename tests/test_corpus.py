@@ -713,16 +713,23 @@ class FillingUpFromUsedNames(DrawingCase):
 
     def test_every_name_comes_up_before_any_comes_again(self):
         """Seven names, three a run: rounds end in the middle of a run."""
-        self.few_names(7)
+        self.go_round(7, 3, 8)
+
+    def test_many_names_left_over(self):
+        """Eight of twenty: a draw from all of them would hardly ever hold these."""
+        self.go_round(20, 12, 5)
+
+    def go_round(self, size, count, turns):
+        self.few_names(size)
         server = self.healthy()
-        everyone = {list_name(rank) for rank in range(250001, 250008)}
+        everyone = {list_name(rank) for rank in range(250001, 250001 + size)}
         unused = set(everyone)
-        for turn in range(1, 9):
+        for turn in range(1, turns + 1):
             with self.subTest(turn=turn):
-                done, names = self.run_once(server, 3)
+                done, names = self.run_once(server, count)
                 self.assertEqual(done.returncode, 0, done.stdout)
-                self.assertEqual(len(set(names)), 3, names)
-                if len(unused) >= 3:
+                self.assertEqual((len(names), len(set(names))), (count, count), names)
+                if len(unused) >= count:
                     self.assertLessEqual(set(names), unused)
                     self.assertNotIn("Corpus exhausted", done.stderr)
                     unused -= set(names)
