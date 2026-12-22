@@ -91,8 +91,6 @@ class OtherEncodings(ScriptCase):
         self.assertEqual(self.load().system_resolvers(path), ["192.0.2.61"])
 
 
-# --- next group ---
-
 if __name__ == "__main__":
     unittest.main()
 

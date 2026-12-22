@@ -179,8 +179,6 @@ class OptionValues(RunCase):
                 self.assertIn("ERROR:", self.line(done, "[control] resolver alive"))
 
 
-# --- next group ---
-
 if __name__ == "__main__":
     unittest.main()
 

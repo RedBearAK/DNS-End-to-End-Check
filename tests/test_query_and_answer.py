@@ -241,8 +241,6 @@ class BrokenAnswers(AnswerCase):
             most, b"\xc3"))
 
 
-# --- next group ---
-
 if __name__ == "__main__":
     unittest.main()
 

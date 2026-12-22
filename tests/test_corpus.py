@@ -265,8 +265,6 @@ class DatabaseThatCannotBeUsed(CorpusCase):
         self.assertNamed(path, "stats", "--db", path)
 
 
-# --- next group ---
-
 if __name__ == "__main__":
     unittest.main()
 
