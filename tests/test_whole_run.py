@@ -6,11 +6,16 @@ Run: python3 -m unittest discover -s tests
 
 import contextlib
 import io
+import os
+import pty
 import re
 import select
 import signal
 import sqlite3
+import subprocess
+import sys
 import threading
+import time
 import unittest
 from contextlib import closing
 from unittest import mock
@@ -455,6 +460,112 @@ class QuotedValues(RunCase):
                       self.command("init", "--force").stderr)
         self.assertIn("No nameserver found in '%s'." % self.resolv_conf,
                       self.command("run").stderr)
+
+
+class FirstRunWithoutNames(ScriptCase):
+    """At a terminal the question is asked through a real pseudo-terminal."""
+
+    QUESTION = "Download it now? Waiting for your answer, y or n [n]: "
+
+    def setUp(self):
+        super().setUp()
+        write_list(self.list_file, ["%d,%s" % (250001 + 3 * place, name)
+                                    for place, name in enumerate(SITES)])
+        self.server = self.resolver(healthy)
+
+    def at_terminal(self, typed):
+        """Run at a pseudo-terminal; returns the exit status and all that was shown."""
+        ours, theirs = pty.openpty()
+        self.addCleanup(os.close, ours)
+        surroundings = self.surroundings()
+        surroundings.update(stdin=theirs, stdout=theirs, stderr=theirs)
+        process = subprocess.Popen(
+            [sys.executable, self.script_copy(self.server.port), "run",
+             "--resolver", "127.0.0.1"], **surroundings)
+        os.close(theirs)
+        shown, limit = b"", time.monotonic() + 30
+        try:
+            while time.monotonic() < limit:
+                if typed and shown.endswith(self.QUESTION.encode()):
+                    os.write(ours, typed)
+                    typed = None
+                if not select.select([ours], [], [], 0.2)[0]:
+                    continue
+                try:
+                    part = os.read(ours, 4096)
+                except OSError:         # the other end is closed
+                    break
+                if not part:
+                    break
+                shown += part
+            return process.wait(timeout=10), shown.decode(errors="replace").replace("\r\n", "\n")
+        finally:
+            process.kill()
+            process.wait(timeout=10)
+
+    def assertNothingMade(self):
+        self.assertEqual(self.server.asked, [])
+        self.assertFalse(os.path.exists(self.path(".local")))
+
+    def test_question_says_what_is_needed(self):
+        code, shown = self.at_terminal(b"n\n")
+        self.assertEqual(shown.count(self.QUESTION), 1, shown)
+        for part in ("A run needs a list of names, and there is none yet.",
+                     "from 'file://%s'" % self.list_file, "about 10 MiB",
+                     "kept in '%s'" % self.database):
+            self.assertIn(part, shown)
+
+    def test_yes_downloads_and_goes_on_with_the_run(self):
+        for typed in (b"y\n", b"YES\n", b" yes \n"):
+            with self.subTest(typed=typed):
+                code, shown = self.at_terminal(typed)
+                self.assertEqual(code, 0, shown)
+                self.assertIn("Corpus built: 5 domains", shown)
+                self.assertIn("passed 7   failed 0   retired 0", shown)
+                os.remove(self.database)
+
+    def test_anything_else_is_no(self):
+        for typed in (b"\n", b"n\n", b"no\n", b"yess\n", b"ok\n", b"\xff\xfe\n",
+                      b"\x04"):
+            with self.subTest(typed=typed):
+                code, shown = self.at_terminal(typed)
+                self.assertEqual(code, 1, shown)
+                self.assertIn("Corpus is empty. Run '", shown)
+                self.assertNotIn("Traceback", shown)
+                self.assertNotIn("Downloading", shown)
+                self.assertNothingMade()
+
+    def test_yes_but_the_list_cannot_be_read(self):
+        self.write("list.zip", "not a zip at all")
+        code, shown = self.at_terminal(b"y\n")
+        self.assertEqual(code, 1, shown)
+        self.assertIn("Could not get the list", shown)
+        self.assertNothingMade()
+
+    def test_no_question_without_a_terminal_on_both_sides(self):
+        for place in ("neither", "stdin", "stdout"):
+            with self.subTest(terminal=place):
+                ours, theirs = pty.openpty()
+                surroundings = self.surroundings()
+                if place != "neither":
+                    surroundings[place] = theirs
+                process = subprocess.Popen(
+                    [sys.executable, self.script_copy(self.server.port)], **surroundings)
+                out, err = process.communicate(timeout=20)
+                os.close(theirs)
+                os.close(ours)
+                self.assertEqual(process.returncode, 1)
+                self.assertNotIn(b"Waiting for your answer", (out or b"") + err)
+                self.assertIn(b"Corpus is empty. Run '", err)
+                self.assertNothingMade()
+
+    def test_empty_database_is_asked_about_too(self):
+        self.assertEqual(self.command("init").returncode, 0)
+        with closing(sqlite3.connect(self.database)) as connection:
+            connection.execute("DELETE FROM domains")
+            connection.commit()
+        code, shown = self.at_terminal(b"y\n")
+        self.assertEqual(code, 0, shown)
 
 
 if __name__ == "__main__":

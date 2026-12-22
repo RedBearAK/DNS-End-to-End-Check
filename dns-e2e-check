@@ -100,6 +100,7 @@ DNS_PORT = 53
 # What init accepts: the list is far smaller, so anything near this is not it.
 MAX_DOWNLOAD = 100 * 1024 * 1024
 MAX_UNPACKED = 500 * 1024 * 1024
+USUAL_DOWNLOAD = "about 10 MiB"
 
 # A wait for an answer is announced after this many seconds, then repeatedly.
 NOTE_AFTER = 2.0
@@ -589,11 +590,33 @@ def pick_domains(conn, count):
         "ORDER BY RANDOM() LIMIT ?", (count,)).fetchall()
 
 
+def wants_download(path):
+    """Ask, at a terminal, whether to get the list now. No is the default."""
+    if not (sys.stdin and sys.stdin.isatty() and sys.stdout and sys.stdout.isatty()):
+        return False
+    print("A run needs a list of names, and there is none yet. It would be downloaded\n"
+          "from '%s' (%s) and\nkept in '%s'."
+          % (TRANCO_URL, USUAL_DOWNLOAD, path))
+    print("Download it now? Waiting for your answer, y or n [n]: ", end="", flush=True)
+    try:
+        answer = sys.stdin.readline()
+    except ValueError:          # bytes that are no text
+        answer = ""
+    if not answer.endswith("\n"):
+        print()                 # end of input: the cursor is still on the line
+    return answer.strip().lower() in ("y", "yes")
+
+
 def cmd_run(args):
     conn = open_existing(args.db)
     if not count_names(conn):
-        print("Corpus is empty. Run '%s init' first." % sys.argv[0], file=sys.stderr)
-        return 1
+        if not wants_download(args.db):
+            print("Corpus is empty. Run '%s init' first." % sys.argv[0], file=sys.stderr)
+            return 1
+        code = cmd_init(args)
+        if code:
+            return code
+        conn = open_existing(args.db)
 
     asked = []
     try:
