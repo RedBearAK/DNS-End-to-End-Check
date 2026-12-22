@@ -265,6 +265,37 @@ class DatabaseThatCannotBeUsed(CorpusCase):
         self.assertNamed(path, "stats", "--db", path)
 
 
+class ListWithoutUsableRows(CorpusCase):
+
+    def test_corpus_is_kept(self):
+        self.few_names(7)
+        before = self.query("SELECT * FROM domains"), self.query("SELECT * FROM meta")
+        for rows in ([], ["1,too-popular.example", "249999,still.example",
+                          "500001,too-rare.example"], ["250001", "rank,domain", "250002,"]):
+            with self.subTest(rows=rows):
+                write_list(self.list_file, rows)
+                done = self.command("init", "--force")
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("The list from 'file://%s' holds no usable names (ranks "
+                              "250001-500000). The corpus of 7 domains is kept."
+                              % self.list_file, done.stderr)
+                self.assertNotIn("Corpus built", done.stdout)
+                self.assertEqual((self.query("SELECT * FROM domains"),
+                                  self.query("SELECT * FROM meta")), before)
+
+    def test_first_build(self):
+        write_list(self.list_file, ["17,popular.example"])
+        done = self.command("init")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("No corpus was built.", done.stderr)
+
+    def test_count_is_of_different_names(self):
+        done = self.build(["250001,twice.example", "250002,once.example",
+                           "250003,twice.example", "250009,later.example",
+                           "250010,twice.example"])
+        self.assertIn("Corpus built: 3 domains", done.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
 

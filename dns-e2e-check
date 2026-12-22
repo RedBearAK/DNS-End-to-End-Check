@@ -464,6 +464,13 @@ def cmd_init(args):
               file=sys.stderr)
         return 1
 
+    if not rows:
+        print("The list from '%s' holds no usable names (ranks %d-%d). %s"
+              % (TRANCO_URL, SLICE_START, SLICE_END,
+                 "The corpus of %d domains is kept." % existing if existing
+                 else "No corpus was built."), file=sys.stderr)
+        return 1
+
     random.shuffle(rows)
     if args.force:
         conn.execute("DELETE FROM domains")
@@ -471,9 +478,10 @@ def cmd_init(args):
         "INSERT OR IGNORE INTO domains (name, rank) VALUES (?, ?)", rows)
     conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('built_at', ?)",
                  (now_iso(),))
+    built = conn.execute("SELECT COUNT(*) FROM domains").fetchone()[0]
     conn.commit()
     print("Corpus built: %d domains (Tranco ranks %d-%d)."
-          % (len(rows), SLICE_START, SLICE_END))
+          % (built, SLICE_START, SLICE_END))
     return 0
 
 
