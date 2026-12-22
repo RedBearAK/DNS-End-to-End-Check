@@ -111,7 +111,7 @@ from email.utils import parsedate_to_datetime
 from io import BufferedReader, BytesIO
 from urllib.request import Request, urlopen
 
-VERSION = "20261222.0"
+VERSION = "20261222.1"
 
 TRANCO_URL = "https://tranco-list.eu/top-1m.csv.zip"
 RESOLV_CONF = "/etc/resolv.conf"
